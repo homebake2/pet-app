@@ -720,6 +720,8 @@ func VaccinationByIDHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.Method {
+	case http.MethodGet:
+		GetVaccinationHandler(w, r, id)
 	case http.MethodPatch:
 		UpdateVaccinationHandler(w, r, id)
 	case http.MethodDelete:
@@ -1099,6 +1101,8 @@ func DiseaseByIDHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.Method {
+	case http.MethodGet:
+		GetDiseaseHandler(w, r, id)
 	case http.MethodPatch:
 		UpdateDiseaseHandler(w, r, id)
 	case http.MethodDelete:
@@ -1302,6 +1306,8 @@ func VetVisitByIDHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.Method {
+	case http.MethodGet:
+		GetVetVisitHandler(w, r, id)
 	case http.MethodPatch:
 		UpdateVetVisitHandler(w, r, id)
 	case http.MethodDelete:
@@ -1512,6 +1518,8 @@ func AllergyByIDHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.Method {
+	case http.MethodGet:
+		GetAllergyHandler(w, r, id)
 	case http.MethodPatch:
 		UpdateAllergyHandler(w, r, id)
 	case http.MethodDelete:
@@ -2003,6 +2011,8 @@ func MedicationByIDHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	switch r.Method {
+	case http.MethodGet:
+		GetMedicationHandler(w, r, id)
 	case http.MethodPatch:
 		UpdateMedicationHandler(w, r, id)
 	case http.MethodDelete:

@@ -2592,6 +2592,46 @@
           "$ref": "#/components/parameters/AppVersion"
         }
       ],
+      "get": {
+        "summary": "/vaccinations/{id}",
+        "description": "Прививка с полным списком прикреплённых файлов (presigned GET URL). Доступно любой роли у питомца записи.",
+        "tags": [
+          "vaccination-controller"
+        ],
+        "operationId": "get-vaccination",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetVaccinationDetailResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
       "patch": {
         "summary": "/vaccinations/{id}",
         "description": "Частичное обновление прививки — обновляются только переданные поля. Факт на дату введения есть всегда: при изменении administered_date/administered_time/подписи существующий факт обновляется на месте, а если факта нет или он удалён и переданы administered_date либо administered_time — создаётся новый. add_reminder_on_next=true обновляет настройки напоминания либо создаёт их, если настроек нет; =false жёстко удаляет настройки и очищает next_plan_id. Если флаг не передан, но изменилась next_date/next_time, существующее напоминание переносится на новый момент. next_date=null (или пустая строка) очищает дату и жёстко удаляет настройки напоминания на неё. Даты и время суток (administered_time, next_time) трактуются как местное время часового пояса tz (обязательный параметр).",
@@ -2901,6 +2941,46 @@
           "$ref": "#/components/parameters/AppVersion"
         }
       ],
+      "get": {
+        "summary": "/diseases/{id}",
+        "description": "Заболевание с полным списком прикреплённых файлов (presigned GET URL). Доступно любой роли у питомца записи.",
+        "tags": [
+          "disease-controller"
+        ],
+        "operationId": "get-disease",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetDiseaseDetailResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
       "patch": {
         "summary": "/diseases/{id}",
         "description": "Частичное обновление заболевания — обновляются только переданные поля.",
@@ -3197,6 +3277,46 @@
           "$ref": "#/components/parameters/AppVersion"
         }
       ],
+      "get": {
+        "summary": "/vet-visits/{id}",
+        "description": "Приём у врача с полным списком прикреплённых файлов (presigned GET URL). Доступно любой роли у питомца записи.",
+        "tags": [
+          "vet-visit-controller"
+        ],
+        "operationId": "get-vet-visit",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetVetVisitDetailResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
       "patch": {
         "summary": "/vet-visits/{id}",
         "description": "Частичное обновление визита к ветеринару — обновляются только переданные поля.",
@@ -3493,6 +3613,46 @@
           "$ref": "#/components/parameters/AppVersion"
         }
       ],
+      "get": {
+        "summary": "/allergies/{id}",
+        "description": "Аллергия с полным списком прикреплённых файлов (presigned GET URL). Доступно любой роли у питомца записи.",
+        "tags": [
+          "allergy-controller"
+        ],
+        "operationId": "get-allergy",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetAllergyDetailResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
       "patch": {
         "summary": "/allergies/{id}",
         "description": "Частичное обновление аллергии — обновляются только переданные поля.",
@@ -3795,6 +3955,61 @@
           "$ref": "#/components/parameters/AppVersion"
         }
       ],
+      "get": {
+        "summary": "/medications/{id}",
+        "description": "Курс лекарств с полным списком прикреплённых файлов (presigned GET URL). Доступно любой роли у питомца записи. next_dose вычисляется в часовом поясе tz, как в списке.",
+        "tags": [
+          "medication-controller"
+        ],
+        "operationId": "get-medication",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ScheduleTimeZone"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetMedicationDetailResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
       "patch": {
         "summary": "/medications/{id}",
         "description": "Частичное обновление курса лекарств — обновляются только переданные поля. reminder_plan_id доступен только на чтение. name и dosage применяются к настройкам существующего набора. При regenerate_reminders=true расписание применяется к настройкам набора; если новое расписание не даёт будущих моментов — 400. Даты и times трактуются как местное время часового пояса tz (обязательный параметр).",
@@ -8829,6 +9044,121 @@
             "nullable": true
           }
         }
+      },
+      "GetDiseaseDetailResponse": {
+        "title": "GetDiseaseDetailResponse",
+        "description": "Заболевание из GET /diseases/{id}: поля элемента списка плюс полный список файлов.",
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/GetDiseaseResponse"
+          },
+          {
+            "type": "object",
+            "required": [
+              "files"
+            ],
+            "properties": {
+              "files": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/EventFile"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "GetVaccinationDetailResponse": {
+        "title": "GetVaccinationDetailResponse",
+        "description": "Прививка из GET /vaccinations/{id}: поля элемента списка плюс полный список файлов.",
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/GetVaccinationResponse"
+          },
+          {
+            "type": "object",
+            "required": [
+              "files"
+            ],
+            "properties": {
+              "files": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/EventFile"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "GetVetVisitDetailResponse": {
+        "title": "GetVetVisitDetailResponse",
+        "description": "Приём из GET /vet-visits/{id}: поля элемента списка плюс полный список файлов.",
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/GetVetVisitResponse"
+          },
+          {
+            "type": "object",
+            "required": [
+              "files"
+            ],
+            "properties": {
+              "files": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/EventFile"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "GetAllergyDetailResponse": {
+        "title": "GetAllergyDetailResponse",
+        "description": "Аллергия из GET /allergies/{id}: поля элемента списка плюс полный список файлов.",
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/GetAllergyResponse"
+          },
+          {
+            "type": "object",
+            "required": [
+              "files"
+            ],
+            "properties": {
+              "files": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/EventFile"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "GetMedicationDetailResponse": {
+        "title": "GetMedicationDetailResponse",
+        "description": "Курс лекарств из GET /medications/{id}: поля элемента списка плюс полный список файлов.",
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/GetMedicationResponse"
+          },
+          {
+            "type": "object",
+            "required": [
+              "files"
+            ],
+            "properties": {
+              "files": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/EventFile"
+                }
+              }
+            }
+          }
+        ]
       },
       "GetDiseaseResponse": {
         "title": "GetDiseaseResponse",

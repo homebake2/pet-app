@@ -840,6 +840,24 @@ type GetActivitiesResponse struct {
 	PetName string                      `json:"pet_name"`
 }
 
+// GetAllergyDetailResponse defines model for GetAllergyDetailResponse.
+type GetAllergyDetailResponse struct {
+	Allergen string `json:"allergen"`
+
+	// Author Автор записи; null, если питомцем пользуется один человек.
+	Author       *EventAuthor        `json:"author"`
+	DetectedDate *openapi_types.Date `json:"detected_date"`
+	Files        []EventFile         `json:"files"`
+
+	// FilesCount Количество прикреплённых файлов аллергии (0, если файлов нет).
+	FilesCount int                 `json:"files_count"`
+	Id         openapi_types.UUID  `json:"id"`
+	Note       *string             `json:"note"`
+	PetId      openapi_types.UUID  `json:"pet_id"`
+	Reaction   *string             `json:"reaction"`
+	Severity   AllergySeverityEnum `json:"severity"`
+}
+
 // GetAllergyIdResponseRequest defines model for GetAllergyIdResponseRequest.
 type GetAllergyIdResponseRequest struct {
 	Id openapi_types.UUID `json:"id"`
@@ -895,6 +913,22 @@ type GetConsentsResponse struct {
 	// ConsentRequired true, если принята не текущая версия хотя бы одного документа
 	ConsentRequired bool                    `json:"consent_required"`
 	Documents       []ConsentDocumentStatus `json:"documents"`
+}
+
+// GetDiseaseDetailResponse defines model for GetDiseaseDetailResponse.
+type GetDiseaseDetailResponse struct {
+	// Author Автор записи; null, если питомцем пользуется один человек.
+	Author        *EventAuthor       `json:"author"`
+	DiagnosedDate openapi_types.Date `json:"diagnosed_date"`
+	Files         []EventFile        `json:"files"`
+
+	// FilesCount Количество прикреплённых файлов заболевания (0, если файлов нет).
+	FilesCount int                `json:"files_count"`
+	Id         openapi_types.UUID `json:"id"`
+	Name       string             `json:"name"`
+	Note       *string            `json:"note"`
+	PetId      openapi_types.UUID `json:"pet_id"`
+	Status     DiseaseStatusEnum  `json:"status"`
 }
 
 // GetDiseaseIdResponseRequest defines model for GetDiseaseIdResponseRequest.
@@ -1117,6 +1151,47 @@ type GetMasterProfileResponse struct {
 	Login      string             `json:"login"`
 	MiddleName *string            `json:"middle_name"`
 	Phone      *string            `json:"phone"`
+}
+
+// GetMedicationDetailResponse defines model for GetMedicationDetailResponse.
+type GetMedicationDetailResponse struct {
+	// Author Автор записи; null, если питомцем пользуется один человек.
+	Author *EventAuthor `json:"author"`
+
+	// Dosage Базовая дозировка в свободной форме, например «1 таблетка» или «5 мл»; используется по умолчанию для времён приёма без собственного dose_note.
+	Dosage string `json:"dosage"`
+
+	// EndDate Дата окончания курса; null = без даты окончания (бессрочно). Всегда null при frequency_type=as_needed.
+	EndDate *openapi_types.Date `json:"end_date"`
+	Files   []EventFile         `json:"files"`
+
+	// FilesCount Количество прикреплённых файлов курса лечения (0, если файлов нет).
+	FilesCount int `json:"files_count"`
+
+	// FrequencyType Вид частоты приёма лекарства (по образцу раздела «Лекарства» Apple Health).
+	FrequencyType MedicationFrequencyTypeEnum `json:"frequency_type"`
+	Id            openapi_types.UUID          `json:"id"`
+
+	// IntervalDays Интервал в днях, только при frequency_type=every_n_days, иначе null.
+	IntervalDays *int   `json:"interval_days"`
+	Name         string `json:"name"`
+
+	// NextDose Минимальный момент (дата+время) расписания курса, который >= текущего момента, вычисленный по текущим frequency_type/weekdays/interval_days/times/start_date/end_date независимо от того, создан ли набор напоминаний (reminder_plan_id). null при frequency_type=as_needed или если весь рассчитанный график уже в прошлом. Даты и times расписания трактуются как местное время часового пояса из обязательного query-параметра tz.
+	NextDose *time.Time         `json:"next_dose"`
+	Note     *string            `json:"note"`
+	PetId    openapi_types.UUID `json:"pet_id"`
+
+	// ReminderPlanId id настроек напоминания набора приёмов; null, если набора нет или его настроек уже нет (все напоминания закрыты либо набор удалён). Признак «есть набор напоминаний» — reminder_plan_id не null.
+	ReminderPlanId *openapi_types.UUID `json:"reminder_plan_id"`
+
+	// StartDate Обязателен при frequency_type!=as_needed, иначе null.
+	StartDate *openapi_types.Date `json:"start_date"`
+
+	// Times Времена приёма в день, только при frequency_type!=as_needed, иначе null.
+	Times *[]MedicationTimeSlot `json:"times"`
+
+	// Weekdays Дни недели приёма (пн=1..вс=7), только при frequency_type=specific_days, иначе null.
+	Weekdays *[]int `json:"weekdays"`
 }
 
 // GetMedicationIdResponseRequest defines model for GetMedicationIdResponseRequest.
@@ -1354,6 +1429,40 @@ type GetUpcomingRemindersResponse struct {
 	Items []UpcomingReminderItem `json:"items"`
 }
 
+// GetVaccinationDetailResponse defines model for GetVaccinationDetailResponse.
+type GetVaccinationDetailResponse struct {
+	AdministeredDate openapi_types.Date `json:"administered_date"`
+
+	// AdministeredEventId id факта, связанного с этой прививкой на дату введения; null, если факт не создавался.
+	AdministeredEventId *openapi_types.UUID `json:"administered_event_id"`
+
+	// AdministeredTime Время суток введения (HH:MM), местное время часового пояса запроса создания/редактирования. Хранится в вакцинации; по умолчанию 00:00.
+	AdministeredTime string `json:"administered_time"`
+
+	// Author Автор записи; null, если питомцем пользуется один человек.
+	Author *EventAuthor `json:"author"`
+
+	// CompletedAt Момент завершения вакцинации — отметка «выполнено» напоминания на следующую вакцинацию. У завершённой вакцинации next_date отсутствует, дополнительные напоминания удалены. null, если вакцинация не завершена.
+	CompletedAt *time.Time `json:"completed_at"`
+
+	// ExtraReminders Дополнительные напоминания вакцинации (до 5), по возрастанию момента. Пустой массив, если их нет.
+	ExtraReminders *[]VaccinationExtraReminderResponse `json:"extra_reminders,omitempty"`
+	Files          []EventFile                         `json:"files"`
+
+	// FilesCount Количество прикреплённых файлов прививки (0, если файлов нет).
+	FilesCount int                 `json:"files_count"`
+	Id         openapi_types.UUID  `json:"id"`
+	Name       string              `json:"name"`
+	NextDate   *openapi_types.Date `json:"next_date"`
+
+	// NextPlanId id настроек напоминания на дату следующей прививки; null, если напоминание не создавалось либо его настроек уже нет (напоминание удалено или отмечено в календаре).
+	NextPlanId *openapi_types.UUID `json:"next_plan_id"`
+
+	// NextTime Время суток следующей вакцинации (HH:MM). Задано, только когда задан next_date; null иначе.
+	NextTime *string            `json:"next_time"`
+	PetId    openapi_types.UUID `json:"pet_id"`
+}
+
 // GetVaccinationIdResponseRequest defines model for GetVaccinationIdResponseRequest.
 type GetVaccinationIdResponseRequest struct {
 	// AdministeredEventId Id факта на дату введения; null, если факт был удалён (например, из календаря). Повтор запроса с тем же Idempotency-Key возвращает только id — тогда поле отсутствует.
@@ -1416,6 +1525,22 @@ type GetVaccinationResponse struct {
 	// NextTime Время суток следующей вакцинации (HH:MM). Задано, только когда задан next_date; null иначе.
 	NextTime *string            `json:"next_time"`
 	PetId    openapi_types.UUID `json:"pet_id"`
+}
+
+// GetVetVisitDetailResponse defines model for GetVetVisitDetailResponse.
+type GetVetVisitDetailResponse struct {
+	// Author Автор записи; null, если питомцем пользуется один человек.
+	Author *EventAuthor `json:"author"`
+	Clinic *string      `json:"clinic"`
+	Files  []EventFile  `json:"files"`
+
+	// FilesCount Количество прикреплённых файлов визита (0, если файлов нет).
+	FilesCount int                `json:"files_count"`
+	Id         openapi_types.UUID `json:"id"`
+	Note       *string            `json:"note"`
+	PetId      openapi_types.UUID `json:"pet_id"`
+	Reason     string             `json:"reason"`
+	VisitDate  openapi_types.Date `json:"visit_date"`
 }
 
 // GetVetVisitIdResponseRequest defines model for GetVetVisitIdResponseRequest.
@@ -2682,6 +2807,12 @@ type DeleteAllergyParams struct {
 	XAppVersion *AppVersion `json:"X-App-Version,omitempty"`
 }
 
+// GetAllergyParams defines parameters for GetAllergy.
+type GetAllergyParams struct {
+	// XAppVersion Версия мобильного приложения в формате MAJOR.MINOR.PATCH; приложение отправляет её в каждом запросе. Используется только для диагностики (лог, тег Sentry): отсутствие или некорректное значение не приводят к ошибке и не меняют ответ.
+	XAppVersion *AppVersion `json:"X-App-Version,omitempty"`
+}
+
 // PatchAllergyParams defines parameters for PatchAllergy.
 type PatchAllergyParams struct {
 	// XAppVersion Версия мобильного приложения в формате MAJOR.MINOR.PATCH; приложение отправляет её в каждом запросе. Используется только для диагностики (лог, тег Sentry): отсутствие или некорректное значение не приводят к ошибке и не меняют ответ.
@@ -2769,6 +2900,12 @@ type PostConsentsParams struct {
 
 // DeleteDiseaseParams defines parameters for DeleteDisease.
 type DeleteDiseaseParams struct {
+	// XAppVersion Версия мобильного приложения в формате MAJOR.MINOR.PATCH; приложение отправляет её в каждом запросе. Используется только для диагностики (лог, тег Sentry): отсутствие или некорректное значение не приводят к ошибке и не меняют ответ.
+	XAppVersion *AppVersion `json:"X-App-Version,omitempty"`
+}
+
+// GetDiseaseParams defines parameters for GetDisease.
+type GetDiseaseParams struct {
 	// XAppVersion Версия мобильного приложения в формате MAJOR.MINOR.PATCH; приложение отправляет её в каждом запросе. Используется только для диагностики (лог, тег Sentry): отсутствие или некорректное значение не приводят к ошибке и не меняют ответ.
 	XAppVersion *AppVersion `json:"X-App-Version,omitempty"`
 }
@@ -2865,6 +3002,15 @@ type PostImportLocalDataParams struct {
 
 // DeleteMedicationParams defines parameters for DeleteMedication.
 type DeleteMedicationParams struct {
+	// XAppVersion Версия мобильного приложения в формате MAJOR.MINOR.PATCH; приложение отправляет её в каждом запросе. Используется только для диагностики (лог, тег Sentry): отсутствие или некорректное значение не приводят к ошибке и не меняют ответ.
+	XAppVersion *AppVersion `json:"X-App-Version,omitempty"`
+}
+
+// GetMedicationParams defines parameters for GetMedication.
+type GetMedicationParams struct {
+	// Tz Часовой пояс клиента — имя IANA (например, Europe/Moscow). Обязателен: значения по умолчанию нет. Календарные даты и время суток запроса/курса (administered_date, next_date, administered_time, next_time у прививок; start_date, end_date, times у курсов лекарств) трактуются как местное время этого пояса: связанные напоминания создаются/переносятся на соответствующий момент времени, next_dose вычисляется так же. Отсутствующий tz, неизвестное имя пояса и значение Local — 400 VALIDATION_ERROR.
+	Tz ScheduleTimeZone `form:"tz" json:"tz"`
+
 	// XAppVersion Версия мобильного приложения в формате MAJOR.MINOR.PATCH; приложение отправляет её в каждом запросе. Используется только для диагностики (лог, тег Sentry): отсутствие или некорректное значение не приводят к ошибке и не меняют ответ.
 	XAppVersion *AppVersion `json:"X-App-Version,omitempty"`
 }
@@ -3265,6 +3411,12 @@ type DeleteVaccinationParams struct {
 	XAppVersion *AppVersion `json:"X-App-Version,omitempty"`
 }
 
+// GetVaccinationParams defines parameters for GetVaccination.
+type GetVaccinationParams struct {
+	// XAppVersion Версия мобильного приложения в формате MAJOR.MINOR.PATCH; приложение отправляет её в каждом запросе. Используется только для диагностики (лог, тег Sentry): отсутствие или некорректное значение не приводят к ошибке и не меняют ответ.
+	XAppVersion *AppVersion `json:"X-App-Version,omitempty"`
+}
+
 // PatchVaccinationParams defines parameters for PatchVaccination.
 type PatchVaccinationParams struct {
 	// Tz Часовой пояс клиента — имя IANA (например, Europe/Moscow). Обязателен: значения по умолчанию нет. Календарные даты и время суток запроса/курса (administered_date, next_date, administered_time, next_time у прививок; start_date, end_date, times у курсов лекарств) трактуются как местное время этого пояса: связанные напоминания создаются/переносятся на соответствующий момент времени, next_dose вычисляется так же. Отсутствующий tz, неизвестное имя пояса и значение Local — 400 VALIDATION_ERROR.
@@ -3276,6 +3428,12 @@ type PatchVaccinationParams struct {
 
 // DeleteVetVisitParams defines parameters for DeleteVetVisit.
 type DeleteVetVisitParams struct {
+	// XAppVersion Версия мобильного приложения в формате MAJOR.MINOR.PATCH; приложение отправляет её в каждом запросе. Используется только для диагностики (лог, тег Sentry): отсутствие или некорректное значение не приводят к ошибке и не меняют ответ.
+	XAppVersion *AppVersion `json:"X-App-Version,omitempty"`
+}
+
+// GetVetVisitParams defines parameters for GetVetVisit.
+type GetVetVisitParams struct {
 	// XAppVersion Версия мобильного приложения в формате MAJOR.MINOR.PATCH; приложение отправляет её в каждом запросе. Используется только для диагностики (лог, тег Sentry): отсутствие или некорректное значение не приводят к ошибке и не меняют ответ.
 	XAppVersion *AppVersion `json:"X-App-Version,omitempty"`
 }

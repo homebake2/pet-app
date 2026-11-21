@@ -499,3 +499,31 @@ type VaccinationCreatedResponse struct {
 type IDResponse struct {
 	ID string `json:"id"`
 }
+
+// Детальные ответы GET /{entity}/{id}: та же запись, что в списке, плюс
+// полный список прикреплённых файлов с presigned-ссылками (в списке — только
+// files_count). Files — всегда не-nil срез.
+type VaccinationDetailResponse struct {
+	VaccinationResponse
+	Files []EventFileItem `json:"files"`
+}
+
+type DiseaseDetailResponse struct {
+	DiseaseResponse
+	Files []EventFileItem `json:"files"`
+}
+
+type VetVisitDetailResponse struct {
+	VetVisitResponse
+	Files []EventFileItem `json:"files"`
+}
+
+type AllergyDetailResponse struct {
+	AllergyResponse
+	Files []EventFileItem `json:"files"`
+}
+
+type MedicationDetailResponse struct {
+	MedicationResponse
+	Files []EventFileItem `json:"files"`
+}
