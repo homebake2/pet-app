@@ -62,6 +62,8 @@ func attachPetPhoto(w http.ResponseWriter, r *http.Request, petID uuid.UUID, pet
 
 	firstURL := pet.Photos[0].URL
 	pet.PhotoURL = &firstURL
+	firstFileID := pet.Photos[0].FileID
+	pet.PhotoFileID = &firstFileID
 	return true
 }
 

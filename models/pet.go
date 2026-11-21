@@ -357,6 +357,9 @@ type PetIdResponse struct {
 	// дополняется (см. «Фотография питомца — Backend»).
 	Photos   []PetPhoto `json:"photos"`
 	PhotoURL *string    `json:"photo_url"`
+	// PhotoFileID — deprecated, для старых клиентов: file_id первой фотографии
+	// (photos[0].file_id) или null.
+	PhotoFileID *string `json:"photo_file_id"`
 	// Weight — текущий вес питомца в кг, вычисляется как amount последнего по
 	// date_time события типа weight; null, если таких событий нет. Не
 	// хранится как отдельное поле питомца (см. «Вес питомца — Backend»).

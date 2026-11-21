@@ -511,7 +511,9 @@ func TestGetPetHandler_WithPhotos(t *testing.T) {
 	}
 	require.NotNil(t, resp.PhotoURL)
 	assert.Equal(t, resp.Photos[0].URL, *resp.PhotoURL)
-	assert.NotContains(t, w.Body.String(), "photo_file_id")
+	// Deprecated photo_file_id для старых клиентов = photos[0].file_id.
+	require.NotNil(t, resp.PhotoFileID)
+	assert.Equal(t, resp.Photos[0].FileID, *resp.PhotoFileID)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 

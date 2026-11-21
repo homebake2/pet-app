@@ -390,6 +390,12 @@ const (
 	GetConsentDocumentsParamsLanguageRu GetConsentDocumentsParamsLanguage = "ru"
 )
 
+// Defines values for PostFilesCompleteParamsPlacement.
+const (
+	Append      PostFilesCompleteParamsPlacement = "append"
+	ReplaceMain PostFilesCompleteParamsPlacement = "replace_main"
+)
+
 // ActivitiesCalendarItem defines model for ActivitiesCalendarItem.
 type ActivitiesCalendarItem struct {
 	Date openapi_types.Date `json:"date"`
@@ -1336,6 +1342,10 @@ type GetPetProfileResponse struct {
 
 	// Owner Владелец питомца. Для собственных питомцев — сам пользователь.
 	Owner PetOwnerRef `json:"owner"`
+
+	// PhotoFileId id файла основной (первой) фотографии, равен photos[0].file_id; null если фотографий нет. Оставлено для клиентов, использующих DELETE /files/{file_id} по этому полю; новые клиенты берут file_id из photos.
+	// Deprecated:
+	PhotoFileId *openapi_types.UUID `json:"photo_file_id"`
 
 	// PhotoUrl Presigned GET URL на основную (первую по порядку) фотографию питомца, временная ссылка с TTL; null если фотографий нет
 	PhotoUrl *string `json:"photo_url"`
@@ -2996,9 +3006,15 @@ type DeleteFilesParams struct {
 
 // PostFilesCompleteParams defines parameters for PostFilesComplete.
 type PostFilesCompleteParams struct {
+	// Placement Только для pet_photo. replace_main (по умолчанию) — заменить основную фотографию; append — добавить в конец. Для остальных owner_type игнорируется. Неизвестное значение — 400.
+	Placement *PostFilesCompleteParamsPlacement `form:"placement,omitempty" json:"placement,omitempty"`
+
 	// XAppVersion Версия мобильного приложения в формате MAJOR.MINOR.PATCH; приложение отправляет её в каждом запросе. Используется только для диагностики (лог, тег Sentry): отсутствие или некорректное значение не приводят к ошибке и не меняют ответ.
 	XAppVersion *AppVersion `json:"X-App-Version,omitempty"`
 }
+
+// PostFilesCompleteParamsPlacement defines parameters for PostFilesComplete.
+type PostFilesCompleteParamsPlacement string
 
 // PostFilesMakeFirstParams defines parameters for PostFilesMakeFirst.
 type PostFilesMakeFirstParams struct {

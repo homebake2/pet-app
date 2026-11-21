@@ -159,6 +159,61 @@ func ConfirmFileUpToN(id uuid.UUID, ownerType string, ownerID uuid.UUID, limit i
 	return false, nil
 }
 
+// ConfirmFileReplaceFirst подтверждает загрузку файла id в режиме placement =
+// replace_main (см. «Фотография питомца — Backend», раздел «Размещение при
+// подтверждении»): текущая первая по position подтверждённая строка пары
+// (ownerType, ownerID) удаляется, подтверждаемая получает position = 0,
+// остальные строки не трогаются; если подтверждённых строк нет, новая
+// становится первой. Всё в одной транзакции под тем же advisory-lock, что и
+// ConfirmFileUpToN. Возвращает ключи объектов S3, на которые не осталось
+// ссылок (для best-effort удаления после фиксации).
+func ConfirmFileReplaceFirst(id uuid.UUID, ownerType string, ownerID uuid.UUID) (orphanKeys []string, err error) {
+	tx, err := DB.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.Exec(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, ownerType+"|"+ownerID.String()); err != nil {
+		return nil, err
+	}
+
+	var replacedKeys []string
+	var firstID uuid.UUID
+	var firstKey string
+	err = tx.QueryRow(`
+		SELECT id, object_key FROM file
+		WHERE owner_type = $1 AND owner_id = $2 AND confirmed_at IS NOT NULL AND id != $3
+		ORDER BY position ASC, created_at ASC
+		LIMIT 1
+	`, ownerType, ownerID, id).Scan(&firstID, &firstKey)
+	switch {
+	case err == sql.ErrNoRows:
+		// Подтверждённых фотографий нет — новая просто становится первой.
+	case err != nil:
+		return nil, err
+	default:
+		if _, err := tx.Exec(`DELETE FROM file WHERE id = $1`, firstID); err != nil {
+			return nil, err
+		}
+		replacedKeys = append(replacedKeys, firstKey)
+	}
+
+	if _, err := tx.Exec(`UPDATE file SET confirmed_at = now(), position = 0 WHERE id = $1`, id); err != nil {
+		return nil, err
+	}
+
+	orphanKeys, err = unreferencedObjectKeysWith(tx, replacedKeys)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return orphanKeys, nil
+}
+
 // MakeFileFirst делает подтверждённую строку id первой в порядке своей пары
 // (ownerType, ownerID): в одной транзакции она получает position = 0, остальные
 // подтверждённые строки сохраняют относительный порядок и получают 1..k (см.

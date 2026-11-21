@@ -55,6 +55,14 @@ const (
 	cardinalityUpToN
 )
 
+// Значения query-параметра placement у POST /files/{file_id}/complete
+// (только для pet_photo, см. «Фотография питомца — Backend», раздел
+// «Размещение при подтверждении»).
+const (
+	placementReplaceMain = "replace_main"
+	placementAppend      = "append"
+)
+
 // eventFileOwnerType — owner_type, под которым файлы события зарегистрированы
 // в реестре типов владельцев (см. «Файлы события — Backend»).
 const eventFileOwnerType = "event_file"
@@ -341,35 +349,34 @@ func FilesCompleteHandler(w http.ResponseWriter, r *http.Request, fileIDStr stri
 
 	spec := ownerTypeRegistry[file.OwnerType] // существование гарантировано upload-url
 
+	// placement действует только для pet_photo, для остальных owner_type
+	// игнорируется (в том числе неизвестное значение).
+	replaceMain := false
+	if file.OwnerType == petPhotoOwnerType {
+		switch r.URL.Query().Get("placement") {
+		case "", placementReplaceMain:
+			replaceMain = true
+		case placementAppend:
+		default:
+			writeError(w, http.StatusBadRequest, openapi.VALIDATIONERROR, "Недопустимое значение placement")
+			return
+		}
+	}
+
 	var replacedObjectKeys []string
-	switch spec.cardinality {
-	case cardinalityExactlyOne:
-		replacedObjectKeys, err = database.ConfirmFileExactlyOne(file.ID, file.OwnerType, file.OwnerID)
+	switch {
+	case replaceMain:
+		replacedObjectKeys, err = database.ConfirmFileReplaceFirst(file.ID, file.OwnerType, file.OwnerID)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, openapi.INTERNALERROR, "Не удалось подтвердить загрузку файла")
-			return
-		}
-	case cardinalityUpToN:
-		limit := spec.maxCount
-		if spec.effectiveMaxCount != nil {
-			limit, err = spec.effectiveMaxCount(file.OwnerID)
-			if err != nil {
-				writeError(w, http.StatusInternalServerError, openapi.INTERNALERROR, "Не удалось подтвердить загрузку файла")
-				return
-			}
-		}
-		limitReached, err := database.ConfirmFileUpToN(file.ID, file.OwnerType, file.OwnerID, limit)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, openapi.INTERNALERROR, "Не удалось подтвердить загрузку файла")
-			return
-		}
-		if limitReached {
-			writeError(w, http.StatusConflict, openapi.CONFLICT, "Достигнут лимит количества файлов для этого владельца")
 			return
 		}
 	default:
-		writeError(w, http.StatusInternalServerError, openapi.INTERNALERROR, "Неподдерживаемая кардинальность owner_type")
-		return
+		var confirmed bool
+		replacedObjectKeys, confirmed = confirmByCardinality(w, spec, file)
+		if !confirmed {
+			return
+		}
 	}
 
 	for _, objectKey := range replacedObjectKeys {
@@ -377,6 +384,44 @@ func FilesCompleteHandler(w http.ResponseWriter, r *http.Request, fileIDStr stri
 	}
 
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// confirmByCardinality подтверждает файл по кардинальности из реестра. При
+// ошибке (в том числе 409) сам пишет ответ и возвращает ненулевую error.
+func confirmByCardinality(w http.ResponseWriter, spec ownerTypeSpec, file *models.FileDB) ([]string, bool) {
+	const confirmFailed = "Не удалось подтвердить загрузку файла"
+	switch spec.cardinality {
+	case cardinalityExactlyOne:
+		keys, err := database.ConfirmFileExactlyOne(file.ID, file.OwnerType, file.OwnerID)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, openapi.INTERNALERROR, confirmFailed)
+			return nil, false
+		}
+		return keys, true
+	case cardinalityUpToN:
+		limit := spec.maxCount
+		if spec.effectiveMaxCount != nil {
+			var err error
+			limit, err = spec.effectiveMaxCount(file.OwnerID)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, openapi.INTERNALERROR, confirmFailed)
+				return nil, false
+			}
+		}
+		limitReached, err := database.ConfirmFileUpToN(file.ID, file.OwnerType, file.OwnerID, limit)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, openapi.INTERNALERROR, confirmFailed)
+			return nil, false
+		}
+		if limitReached {
+			writeError(w, http.StatusConflict, openapi.CONFLICT, "Достигнут лимит количества файлов для этого владельца")
+			return nil, false
+		}
+		return nil, true
+	default:
+		writeError(w, http.StatusInternalServerError, openapi.INTERNALERROR, "Неподдерживаемая кардинальность owner_type")
+		return nil, false
+	}
 }
 
 // FilesDeleteHandler обрабатывает DELETE /files/{file_id} — «Удаление файла».

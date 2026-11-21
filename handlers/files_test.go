@@ -171,10 +171,125 @@ func TestFilesCompleteHandler_Success(t *testing.T) {
 	expectGetFileByID(mock, testFileID, testPetID, testUserID, objectKey, nil)
 	expectPetOwnership(mock, testPetID, testUserID, 1)
 
-	expectPetPhotoConfirm(mock, 0, nil, int32(0))
+	// Без placement действует replace_main; фотографий нет — новая становится первой.
+	expectPetPhotoReplace(mock, "", "")
 
 	w := httptest.NewRecorder()
 	FilesCompleteHandler(w, filesRequest(t, http.MethodPost, "/files/"+testFileID+"/complete", nil, true), testFileID)
+
+	assert.Equal(t, http.StatusNoContent, w.Code)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// expectPetPhotoReplace мокирует транзакцию ConfirmFileReplaceFirst: при
+// непустом firstID текущая первая строка (с firstKey) удаляется, новая
+// получает position = 0.
+func expectPetPhotoReplace(mock sqlmock.Sqlmock, firstID, firstKey string) {
+	mock.ExpectBegin()
+	mock.ExpectExec(`SELECT pg_advisory_xact_lock\(hashtextextended\(\$1, 0\)\)`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	rows := sqlmock.NewRows([]string{"id", "object_key"})
+	if firstID != "" {
+		rows.AddRow(firstID, firstKey)
+	}
+	mock.ExpectQuery(`SELECT id, object_key FROM file\s+WHERE owner_type = \$1 AND owner_id = \$2 AND confirmed_at IS NOT NULL AND id != \$3\s+ORDER BY position ASC, created_at ASC\s+LIMIT 1`).
+		WillReturnRows(rows)
+	if firstID != "" {
+		mock.ExpectExec(`DELETE FROM file WHERE id = \$1`).
+			WithArgs(firstID).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+	}
+	mock.ExpectExec(`UPDATE file SET confirmed_at = now\(\), position = 0 WHERE id = \$1`).
+		WithArgs(testFileID).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	if firstID != "" {
+		mock.ExpectQuery(`SELECT k FROM \(SELECT DISTINCT unnest\(\$1::text\[\]\) AS k\) keys\s+WHERE NOT EXISTS`).
+			WillReturnRows(sqlmock.NewRows([]string{"k"}).AddRow(firstKey))
+	}
+	mock.ExpectCommit()
+}
+
+// replace_main при существующих фотографиях: первая удаляется (строка и
+// объект S3), остальные не трогаются, 409 не бывает.
+func TestFilesCompleteHandler_PetPhoto_ReplaceMainDeletesFirst(t *testing.T) {
+	mock := setupMockDB(t)
+	fs := setupFakeStorage(t)
+	expectTokensValid(mock, testUserID)
+	objectKey := "pet_photo/" + testPetID + "/" + testFileID
+	expectGetFileByID(mock, testFileID, testPetID, testUserID, objectKey, nil)
+	expectPetOwnership(mock, testPetID, testUserID, 1)
+	oldID := "77777777-7777-7777-7777-777777777777"
+	oldKey := "pet_photo/" + testPetID + "/" + oldID
+	expectPetPhotoReplace(mock, oldID, oldKey)
+
+	w := httptest.NewRecorder()
+	FilesCompleteHandler(w, filesRequest(t, http.MethodPost, "/files/"+testFileID+"/complete?placement=replace_main", nil, true), testFileID)
+
+	assert.Equal(t, http.StatusNoContent, w.Code)
+	assert.Contains(t, fs.deletedKeys, oldKey)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// Если на объект первой фотографии указывает другая строка file, объект S3
+// сохраняется.
+func TestFilesCompleteHandler_PetPhoto_ReplaceMainKeepsReferencedObject(t *testing.T) {
+	mock := setupMockDB(t)
+	fs := setupFakeStorage(t)
+	expectTokensValid(mock, testUserID)
+	objectKey := "pet_photo/" + testPetID + "/" + testFileID
+	expectGetFileByID(mock, testFileID, testPetID, testUserID, objectKey, nil)
+	expectPetOwnership(mock, testPetID, testUserID, 1)
+	oldID := "77777777-7777-7777-7777-777777777777"
+	oldKey := "pet_photo/" + testPetID + "/" + oldID
+
+	mock.ExpectBegin()
+	mock.ExpectExec(`SELECT pg_advisory_xact_lock`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(`SELECT id, object_key FROM file`).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "object_key"}).AddRow(oldID, oldKey))
+	mock.ExpectExec(`DELETE FROM file WHERE id = \$1`).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`UPDATE file SET confirmed_at = now\(\), position = 0 WHERE id = \$1`).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery(`SELECT k FROM`).WillReturnRows(sqlmock.NewRows([]string{"k"}))
+	mock.ExpectCommit()
+
+	w := httptest.NewRecorder()
+	FilesCompleteHandler(w, filesRequest(t, http.MethodPost, "/files/"+testFileID+"/complete", nil, true), testFileID)
+
+	assert.Equal(t, http.StatusNoContent, w.Code)
+	assert.Empty(t, fs.deletedKeys)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestFilesCompleteHandler_PetPhoto_UnknownPlacement400(t *testing.T) {
+	mock := setupMockDB(t)
+	expectTokensValid(mock, testUserID)
+	objectKey := "pet_photo/" + testPetID + "/" + testFileID
+	expectGetFileByID(mock, testFileID, testPetID, testUserID, objectKey, nil)
+	expectPetOwnership(mock, testPetID, testUserID, 1)
+
+	w := httptest.NewRecorder()
+	FilesCompleteHandler(w, filesRequest(t, http.MethodPost, "/files/"+testFileID+"/complete?placement=bogus", nil, true), testFileID)
+
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// Для остальных owner_type placement игнорируется (даже неизвестное значение).
+func TestFilesCompleteHandler_EventFile_PlacementIgnored(t *testing.T) {
+	mock := setupMockDB(t)
+	expectTokensValid(mock, testUserID)
+	objectKey := "event_file/" + testEventID + "/" + testFileID
+	expectGetEventFileByID(mock, testFileID, testEventID, testUserID, objectKey)
+	expectEventFileOwnership(mock, testEventID, testUserID, 1)
+	mock.ExpectBegin()
+	mock.ExpectExec(`SELECT pg_advisory_xact_lock`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(`SELECT COUNT\(\*\), MAX\(position\) FROM file`).
+		WillReturnRows(sqlmock.NewRows([]string{"count", "max"}).AddRow(0, nil))
+	mock.ExpectExec(`UPDATE file SET confirmed_at = now\(\), position = \$1 WHERE id = \$2`).
+		WithArgs(int32(0), testFileID).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+
+	w := httptest.NewRecorder()
+	FilesCompleteHandler(w, filesRequest(t, http.MethodPost, "/files/"+testFileID+"/complete?placement=bogus", nil, true), testFileID)
 
 	assert.Equal(t, http.StatusNoContent, w.Code)
 	require.NoError(t, mock.ExpectationsWereMet())
@@ -210,7 +325,7 @@ func TestFilesCompleteHandler_PetPhoto_AppendedToEnd(t *testing.T) {
 	expectPetPhotoConfirm(mock, 4, 7, int32(8))
 
 	w := httptest.NewRecorder()
-	FilesCompleteHandler(w, filesRequest(t, http.MethodPost, "/files/"+testFileID+"/complete", nil, true), testFileID)
+	FilesCompleteHandler(w, filesRequest(t, http.MethodPost, "/files/"+testFileID+"/complete?placement=append", nil, true), testFileID)
 
 	assert.Equal(t, http.StatusNoContent, w.Code)
 	require.NoError(t, mock.ExpectationsWereMet())
@@ -227,7 +342,7 @@ func TestFilesCompleteHandler_PetPhoto_LimitReached409(t *testing.T) {
 	expectPetPhotoConfirm(mock, 5, 4, nil)
 
 	w := httptest.NewRecorder()
-	FilesCompleteHandler(w, filesRequest(t, http.MethodPost, "/files/"+testFileID+"/complete", nil, true), testFileID)
+	FilesCompleteHandler(w, filesRequest(t, http.MethodPost, "/files/"+testFileID+"/complete?placement=append", nil, true), testFileID)
 
 	assert.Equal(t, http.StatusConflict, w.Code)
 	require.NoError(t, mock.ExpectationsWereMet())

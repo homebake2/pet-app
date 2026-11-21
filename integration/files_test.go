@@ -46,14 +46,86 @@ func requestPetPhotoUploadURL(t *testing.T, token, petID, contentType string) up
 	return out
 }
 
-// addPetPhoto загружает (upload-url + complete) одну фотографию питомца и
-// возвращает её file_id.
+// addPetPhoto загружает (upload-url + complete?placement=append) одну
+// фотографию питомца в конец порядка и возвращает её file_id.
 func addPetPhoto(t *testing.T, token, petID string) string {
+	t.Helper()
+	upload := requestPetPhotoUploadURL(t, token, petID, "image/jpeg")
+	complete := doRequest(t, http.MethodPost, "/files/"+upload.FileID+"/complete?placement=append", nil, token)
+	require.Equalf(t, http.StatusNoContent, complete.status, "complete не удался: %s", complete.body)
+	return upload.FileID
+}
+
+// replacePetPhoto загружает фотографию без placement (поведение старых
+// клиентов: replace_main) и возвращает её file_id.
+func replacePetPhoto(t *testing.T, token, petID string) string {
 	t.Helper()
 	upload := requestPetPhotoUploadURL(t, token, petID, "image/jpeg")
 	complete := doRequest(t, http.MethodPost, "/files/"+upload.FileID+"/complete", nil, token)
 	require.Equalf(t, http.StatusNoContent, complete.status, "complete не удался: %s", complete.body)
 	return upload.FileID
+}
+
+// Старый клиент: complete без placement заменяет основную фотографию,
+// остальные сохраняются, 409 не бывает; photo_file_id (deprecated) указывает
+// на основную и годится для DELETE /files/{file_id}.
+func TestFilesComplete_PetPhoto_DefaultReplacesMain(t *testing.T) {
+	resetDB(t)
+	tokens := registerUser(t, uniqueLogin(t), "password123")
+	createProfile(t, tokens.AccessToken, "Іван")
+	petID := createPet(t, tokens.AccessToken, "Барсик")
+
+	legacyFileID := func() *string {
+		resp := doRequest(t, http.MethodGet, "/pet/"+petID, nil, tokens.AccessToken)
+		require.Equal(t, http.StatusOK, resp.status)
+		var pet struct {
+			PhotoFileID *string `json:"photo_file_id"`
+		}
+		resp.decode(t, &pet)
+		return pet.PhotoFileID
+	}
+	require.Nil(t, legacyFileID())
+
+	// Нет фотографий — новая становится первой.
+	p1 := replacePetPhoto(t, tokens.AccessToken, petID)
+	require.Equal(t, []string{p1}, petPhotoIDs(getPetPhotos(t, tokens.AccessToken, petID).Photos))
+	require.Equal(t, p1, *legacyFileID())
+
+	// Одна фотография — заменяется; старая строка удалена.
+	p2 := replacePetPhoto(t, tokens.AccessToken, petID)
+	require.Equal(t, []string{p2}, petPhotoIDs(getPetPhotos(t, tokens.AccessToken, petID).Photos))
+	require.Equal(t, http.StatusNotFound, doRequest(t, http.MethodDelete, "/files/"+p1, nil, tokens.AccessToken).status)
+
+	// Несколько фотографий — заменяется только первая, остальные не тронуты.
+	b := addPetPhoto(t, tokens.AccessToken, petID)
+	c := addPetPhoto(t, tokens.AccessToken, petID)
+	p3 := replacePetPhoto(t, tokens.AccessToken, petID)
+	require.Equal(t, []string{p3, b, c}, petPhotoIDs(getPetPhotos(t, tokens.AccessToken, petID).Photos))
+
+	// При полных пяти фотографиях replace_main всё равно успешен (409 нет).
+	d := addPetPhoto(t, tokens.AccessToken, petID)
+	e := addPetPhoto(t, tokens.AccessToken, petID)
+	require.Len(t, getPetPhotos(t, tokens.AccessToken, petID).Photos, 5)
+	p4 := replacePetPhoto(t, tokens.AccessToken, petID)
+	require.Equal(t, []string{p4, b, c, d, e}, petPhotoIDs(getPetPhotos(t, tokens.AccessToken, petID).Photos))
+
+	// Удаление по photo_file_id работает.
+	require.Equal(t, p4, *legacyFileID())
+	del := doRequest(t, http.MethodDelete, "/files/"+*legacyFileID(), nil, tokens.AccessToken)
+	require.Equal(t, http.StatusNoContent, del.status)
+	require.Equal(t, []string{b, c, d, e}, petPhotoIDs(getPetPhotos(t, tokens.AccessToken, petID).Photos))
+}
+
+func TestFilesComplete_PetPhoto_UnknownPlacement400(t *testing.T) {
+	resetDB(t)
+	tokens := registerUser(t, uniqueLogin(t), "password123")
+	createProfile(t, tokens.AccessToken, "Іван")
+	petID := createPet(t, tokens.AccessToken, "Барсик")
+
+	upload := requestPetPhotoUploadURL(t, tokens.AccessToken, petID, "image/jpeg")
+	resp := doUnvalidatedRequest(t, http.MethodPost, "/files/"+upload.FileID+"/complete?placement=bogus", nil, tokens.AccessToken)
+	require.Equal(t, http.StatusBadRequest, resp.status)
+	require.Empty(t, getPetPhotos(t, tokens.AccessToken, petID).Photos)
 }
 
 func getPetPhotos(t *testing.T, token, petID string) petPhotoFields {
@@ -153,7 +225,7 @@ func TestFilesComplete_PetPhoto_LimitFive409(t *testing.T) {
 	}
 
 	sixth := requestPetPhotoUploadURL(t, tokens.AccessToken, petID, "image/jpeg")
-	sixthComplete := doRequest(t, http.MethodPost, "/files/"+sixth.FileID+"/complete", nil, tokens.AccessToken)
+	sixthComplete := doRequest(t, http.MethodPost, "/files/"+sixth.FileID+"/complete?placement=append", nil, tokens.AccessToken)
 	require.Equalf(t, http.StatusConflict, sixthComplete.status, "%s", sixthComplete.body)
 
 	pet := getPetPhotos(t, tokens.AccessToken, petID)
@@ -162,7 +234,7 @@ func TestFilesComplete_PetPhoto_LimitFive409(t *testing.T) {
 	// После удаления одной шестая подтверждается и встаёт в конец.
 	deleteResp := doRequest(t, http.MethodDelete, "/files/"+ids[2], nil, tokens.AccessToken)
 	require.Equal(t, http.StatusNoContent, deleteResp.status)
-	retry := doRequest(t, http.MethodPost, "/files/"+sixth.FileID+"/complete", nil, tokens.AccessToken)
+	retry := doRequest(t, http.MethodPost, "/files/"+sixth.FileID+"/complete?placement=append", nil, tokens.AccessToken)
 	require.Equalf(t, http.StatusNoContent, retry.status, "%s", retry.body)
 
 	pet = getPetPhotos(t, tokens.AccessToken, petID)

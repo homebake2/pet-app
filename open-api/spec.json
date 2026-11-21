@@ -1991,7 +1991,7 @@
         "x-stoplight": {
           "id": "7b51d7cf424f4"
         },
-        "description": "Подтверждает, что файл, ранее зарезервированный через POST /files/upload-url, успешно загружен в S3. Для кардинальности «ровно 1» удаляет предыдущую подтверждённую строку той же пары owner_type/owner_id (замена). Для «до N» при достигнутом лимите — 409 (pet_photo: 5 фотографий, event_file и др.: 10); новый файл добавляется в конец порядка.",
+        "description": "Подтверждает, что файл, ранее зарезервированный через POST /files/upload-url, успешно загружен в S3. Для кардинальности «ровно 1» удаляет предыдущую подтверждённую строку той же пары owner_type/owner_id (замена). Для «до N» при достигнутом лимите — 409 (pet_photo: 5 фотографий, event_file и др.: 10); новый файл добавляется в конец порядка. Параметр placement действует только для owner_type = pet_photo: без него (или replace_main) подтверждаемая фотография заменяет основную (первую), остальные фотографии питомца сохраняются, 409 не возникает; append добавляет фотографию в конец порядка (лимит 5, при превышении 409).",
         "parameters": [
           {
             "schema": {
@@ -2001,11 +2001,35 @@
             "name": "file_id",
             "in": "path",
             "required": true
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "replace_main",
+                "append"
+              ],
+              "default": "replace_main"
+            },
+            "name": "placement",
+            "in": "query",
+            "required": false,
+            "description": "Только для pet_photo. replace_main (по умолчанию) — заменить основную фотографию; append — добавить в конец. Для остальных owner_type игнорируется. Неизвестное значение — 400."
           }
         ],
         "responses": {
           "204": {
             "description": "No Content"
+          },
+          "400": {
+            "description": "Bad Request: неизвестное значение placement",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetErrorResponse"
+                }
+              }
+            }
           },
           "401": {
             "description": "Unauthorized",
@@ -6307,6 +6331,13 @@
             "format": "uri",
             "nullable": true,
             "description": "Presigned GET URL на основную (первую по порядку) фотографию питомца, временная ссылка с TTL; null если фотографий нет"
+          },
+          "photo_file_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "deprecated": true,
+            "description": "id файла основной (первой) фотографии, равен photos[0].file_id; null если фотографий нет. Оставлено для клиентов, использующих DELETE /files/{file_id} по этому полю; новые клиенты берут file_id из photos."
           },
           "photos": {
             "type": "array",
