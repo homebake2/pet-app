@@ -38,18 +38,22 @@ var fileColumns = []string{
 	"id", "owner_type", "owner_id", "user_id", "object_key", "content_type", "filename", "position", "confirmed_at", "created_at",
 }
 
-// expectNoPetPhoto mocks the file-table lookup that GetPetHandler/GetAllPetHandler
-// perform to fill photo_url/photo_file_id, reporting no confirmed photo.
+const (
+	petPhotosSQL = `SELECT id, owner_type, owner_id, user_id, object_key, content_type, filename, position, confirmed_at, created_at\s+FROM file\s+WHERE owner_type = \$1 AND owner_id = \$2 AND confirmed_at IS NOT NULL\s+ORDER BY position ASC`
+	// первая фотография каждого питомца списка одним запросом
+	firstPetPhotosSQL = `SELECT DISTINCT ON \(owner_id\) id, owner_type, owner_id, user_id, object_key, content_type, filename, position, confirmed_at, created_at\s+FROM file\s+WHERE owner_type = \$1 AND owner_id = ANY\(\$2\) AND confirmed_at IS NOT NULL\s+ORDER BY owner_id, position ASC`
+)
+
+// expectNoPetPhoto mocks the file-table lookup that GetPetHandler performs to
+// fill photos/photo_url, reporting no confirmed photo.
 func expectNoPetPhoto(mock sqlmock.Sqlmock) {
-	mock.ExpectQuery(`SELECT id, owner_type, owner_id, user_id, object_key, content_type, filename, position, confirmed_at, created_at\s+FROM file\s+WHERE owner_type = \$1 AND owner_id = \$2 AND confirmed_at IS NOT NULL`).
-		WillReturnError(sql.ErrNoRows)
+	mock.ExpectQuery(petPhotosSQL).WillReturnRows(sqlmock.NewRows(fileColumns))
 }
 
 // expectNoPetPhotos mocks the batched file-table lookup GetAllPetHandler
 // performs for the pet list, reporting no confirmed photos for any pet.
 func expectNoPetPhotos(mock sqlmock.Sqlmock) {
-	mock.ExpectQuery(`SELECT id, owner_type, owner_id, user_id, object_key, content_type, filename, position, confirmed_at, created_at\s+FROM file\s+WHERE owner_type = \$1 AND owner_id = ANY\(\$2\) AND confirmed_at IS NOT NULL`).
-		WillReturnRows(sqlmock.NewRows(fileColumns))
+	mock.ExpectQuery(firstPetPhotosSQL).WillReturnRows(sqlmock.NewRows(fileColumns))
 }
 
 // expectNoWeightEvent mocks the database.GetLatestPetWeight lookup that
@@ -396,9 +400,9 @@ func TestGetAllPetHandler_WithPhoto(t *testing.T) {
 	mock.ExpectQuery(`FROM pet_access_notice`).WillReturnRows(sqlmock.NewRows(accessNoticeColumns))
 	expectOwnerNames(mock, map[string]string{testUserID: "Owner"})
 	fileID := "55555555-5555-5555-5555-555555555555"
-	mock.ExpectQuery(`SELECT id, owner_type, owner_id, user_id, object_key, content_type, filename, position, confirmed_at, created_at\s+FROM file\s+WHERE owner_type = \$1 AND owner_id = ANY\(\$2\) AND confirmed_at IS NOT NULL`).
+	mock.ExpectQuery(firstPetPhotosSQL).
 		WillReturnRows(sqlmock.NewRows(fileColumns).AddRow(
-			fileID, "pet_photo", testPetID, testUserID, "pet_photo/"+testPetID+"/"+fileID, "image/jpeg", nil, nil, time.Now(), time.Now(),
+			fileID, "pet_photo", testPetID, testUserID, "pet_photo/"+testPetID+"/"+fileID, "image/jpeg", nil, 0, time.Now(), time.Now(),
 		))
 
 	w := httptest.NewRecorder()
@@ -467,12 +471,52 @@ func TestGetPetHandler_Success(t *testing.T) {
 	var resp models.PetIdResponse
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
 	assert.Nil(t, resp.PhotoURL)
-	assert.Nil(t, resp.PhotoFileID)
+	require.NotNil(t, resp.Photos)
+	assert.Empty(t, resp.Photos)
+	assert.Contains(t, w.Body.String(), `"photos":[]`)
 }
 
-// TestGetPetHandler_WithPhoto verifies photo_url/photo_file_id are populated
-// for a pet with a confirmed pet_photo file (see «Фотография питомца —
-// Backend», раздел «Чтение»).
+// TestGetPetHandler_WithPhotos verifies photos (in position order) and
+// photo_url (= first) are populated for a pet with several confirmed
+// pet_photo files (see «Фотография питомца — Backend», раздел «Чтение»).
+func TestGetPetHandler_WithPhotos(t *testing.T) {
+	mock := setupMockDB(t)
+	setupFakeStorage(t)
+	expectTokensValid(mock, testUserID)
+	mock.ExpectQuery(`SELECT p\.id, p\.name, p\.gender, p\.species, p\.birth_date, p\.color, p\.sterilized`).
+		WillReturnRows(sqlmock.NewRows(petColumns).AddRow(testPetID, "Rex", "male", "dog", nil, nil, true, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "owner", false, testUserID, "Owner", nil))
+	expectNoWeightEvent(mock)
+	ids := []string{
+		"55555555-5555-5555-5555-555555555551",
+		"55555555-5555-5555-5555-555555555552",
+		"55555555-5555-5555-5555-555555555553",
+	}
+	rows := sqlmock.NewRows(fileColumns)
+	for i, id := range ids {
+		rows.AddRow(id, "pet_photo", testPetID, testUserID, "pet_photo/"+testPetID+"/"+id, "image/jpeg", nil, i, time.Now(), time.Now())
+	}
+	mock.ExpectQuery(petPhotosSQL).WillReturnRows(rows)
+
+	w := httptest.NewRecorder()
+	r := petRequest(t, http.MethodGet, "/pet/"+testPetID, nil, true)
+	GetPetHandler(w, r)
+
+	assert.Equal(t, http.StatusOK, w.Code)
+	var resp models.PetIdResponse
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	require.Len(t, resp.Photos, 3)
+	for i, id := range ids {
+		assert.Equal(t, id, resp.Photos[i].FileID)
+		assert.Equal(t, fakePresignedGetURL, resp.Photos[i].URL)
+	}
+	require.NotNil(t, resp.PhotoURL)
+	assert.Equal(t, resp.Photos[0].URL, *resp.PhotoURL)
+	assert.NotContains(t, w.Body.String(), "photo_file_id")
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// TestGetPetHandler_WithPhoto verifies a single photo yields photos with one
+// element and photo_url equal to it.
 func TestGetPetHandler_WithPhoto(t *testing.T) {
 	mock := setupMockDB(t)
 	setupFakeStorage(t)
@@ -481,9 +525,9 @@ func TestGetPetHandler_WithPhoto(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows(petColumns).AddRow(testPetID, "Rex", "male", "dog", nil, nil, true, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "owner", false, testUserID, "Owner", nil))
 	expectNoWeightEvent(mock)
 	fileID := "55555555-5555-5555-5555-555555555555"
-	mock.ExpectQuery(`SELECT id, owner_type, owner_id, user_id, object_key, content_type, filename, position, confirmed_at, created_at\s+FROM file\s+WHERE owner_type = \$1 AND owner_id = \$2 AND confirmed_at IS NOT NULL`).
+	mock.ExpectQuery(petPhotosSQL).
 		WillReturnRows(sqlmock.NewRows(fileColumns).AddRow(
-			fileID, "pet_photo", testPetID, testUserID, "pet_photo/"+testPetID+"/"+fileID, "image/jpeg", nil, nil, time.Now(), time.Now(),
+			fileID, "pet_photo", testPetID, testUserID, "pet_photo/"+testPetID+"/"+fileID, "image/jpeg", nil, 0, time.Now(), time.Now(),
 		))
 
 	w := httptest.NewRecorder()
@@ -495,8 +539,9 @@ func TestGetPetHandler_WithPhoto(t *testing.T) {
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
 	require.NotNil(t, resp.PhotoURL)
 	assert.Equal(t, fakePresignedGetURL, *resp.PhotoURL)
-	require.NotNil(t, resp.PhotoFileID)
-	assert.Equal(t, fileID, *resp.PhotoFileID)
+	require.Len(t, resp.Photos, 1)
+	assert.Equal(t, fileID, resp.Photos[0].FileID)
+	assert.Equal(t, fakePresignedGetURL, resp.Photos[0].URL)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 

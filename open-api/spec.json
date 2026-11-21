@@ -1991,7 +1991,7 @@
         "x-stoplight": {
           "id": "7b51d7cf424f4"
         },
-        "description": "Подтверждает, что файл, ранее зарезервированный через POST /files/upload-url, успешно загружен в S3. Для кардинальности «ровно 1» удаляет предыдущую подтверждённую строку той же пары owner_type/owner_id (замена).",
+        "description": "Подтверждает, что файл, ранее зарезервированный через POST /files/upload-url, успешно загружен в S3. Для кардинальности «ровно 1» удаляет предыдущую подтверждённую строку той же пары owner_type/owner_id (замена). Для «до N» при достигнутом лимите — 409 (pet_photo: 5 фотографий, event_file и др.: 10); новый файл добавляется в конец порядка.",
         "parameters": [
           {
             "schema": {
@@ -2039,6 +2039,87 @@
           },
           "409": {
             "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/AppVersion"
+        }
+      ]
+    },
+    "/files/{file_id}/make-first": {
+      "post": {
+        "summary": "/files/{file_id}/make-first",
+        "tags": [
+          "files-controller"
+        ],
+        "operationId": "post-files-make-first",
+        "description": "Делает подтверждённый файл первым в порядке своей пары owner_type/owner_id (для pet_photo — основной фотографией); остальные сохраняют относительный порядок. Идемпотентно: для уже первого файла — успех без изменений. Поддерживается только owner_type = pet_photo, для остальных — 400.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "name": "file_id",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "400": {
+            "description": "owner_type файла не поддерживает операцию",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden: доступ к питомцу есть, но роли недостаточно (запись недоступна для view)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found: файл не найден/не подтверждён или нет доступа к владельцу",
             "content": {
               "application/json": {
                 "schema": {
@@ -6106,6 +6187,26 @@
   },
   "components": {
     "schemas": {
+      "PetPhoto": {
+        "title": "PetPhoto",
+        "type": "object",
+        "required": [
+          "file_id",
+          "url"
+        ],
+        "properties": {
+          "file_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "id файла для DELETE /files/{file_id} и POST /files/{file_id}/make-first"
+          },
+          "url": {
+            "type": "string",
+            "format": "uri",
+            "description": "Presigned GET URL фотографии, временная ссылка с TTL"
+          }
+        }
+      },
       "GetPetProfileResponse": {
         "title": "GetPetProfileResponse",
         "x-stoplight": {
@@ -6205,16 +6306,15 @@
             },
             "format": "uri",
             "nullable": true,
-            "description": "Presigned GET URL на текущую фотографию питомца, временная ссылка с TTL; null если фотографии нет"
+            "description": "Presigned GET URL на основную (первую по порядку) фотографию питомца, временная ссылка с TTL; null если фотографий нет"
           },
-          "photo_file_id": {
-            "type": "string",
-            "x-stoplight": {
-              "id": "6266170ea0344"
+          "photos": {
+            "type": "array",
+            "maxItems": 5,
+            "items": {
+              "$ref": "#/components/schemas/PetPhoto"
             },
-            "format": "uuid",
-            "nullable": true,
-            "description": "id файла фотографии для DELETE /files/{file_id}; null если фотографии нет"
+            "description": "Фотографии питомца в порядке показа (не более 5); первая — основная. Пустой массив, если фотографий нет."
           },
           "weight": {
             "type": "number",

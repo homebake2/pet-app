@@ -361,7 +361,7 @@ func previewPetAccessInvite(w http.ResponseWriter, r *http.Request, userID, code
 	for _, pet := range preview.Pets {
 		petIDs = append(petIDs, pet.ID)
 	}
-	photos, err := database.GetConfirmedFilesForOwners(petPhotoOwnerType, petIDs)
+	photos, err := database.GetFirstConfirmedFilesForOwners(petPhotoOwnerType, petIDs)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, openapi.INTERNALERROR, "Ошибка получения фотографий питомцев")
 		return

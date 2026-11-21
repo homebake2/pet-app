@@ -1337,11 +1337,11 @@ type GetPetProfileResponse struct {
 	// Owner Владелец питомца. Для собственных питомцев — сам пользователь.
 	Owner PetOwnerRef `json:"owner"`
 
-	// PhotoFileId id файла фотографии для DELETE /files/{file_id}; null если фотографии нет
-	PhotoFileId *openapi_types.UUID `json:"photo_file_id"`
-
-	// PhotoUrl Presigned GET URL на текущую фотографию питомца, временная ссылка с TTL; null если фотографии нет
+	// PhotoUrl Presigned GET URL на основную (первую по порядку) фотографию питомца, временная ссылка с TTL; null если фотографий нет
 	PhotoUrl *string `json:"photo_url"`
+
+	// Photos Фотографии питомца в порядке показа (не более 5); первая — основная. Пустой массив, если фотографий нет.
+	Photos *[]PetPhoto `json:"photos,omitempty"`
 
 	// RingNumber Профильное поле группы видов «Птицы» (см. «Профильные поля питомца по видам»).
 	RingNumber *string `json:"ring_number"`
@@ -2111,6 +2111,15 @@ type PetOwnerRef struct {
 
 	// Name Имя из профиля владельца (last_name и first_name — фамилия и имя, если заполнены, через пробел), при отсутствии профиля — логин.
 	Name string `json:"name"`
+}
+
+// PetPhoto defines model for PetPhoto.
+type PetPhoto struct {
+	// FileId id файла для DELETE /files/{file_id} и POST /files/{file_id}/make-first
+	FileId openapi_types.UUID `json:"file_id"`
+
+	// Url Presigned GET URL фотографии, временная ссылка с TTL
+	Url string `json:"url"`
 }
 
 // PetTransferAcceptResponse defines model for PetTransferAcceptResponse.
@@ -2987,6 +2996,12 @@ type DeleteFilesParams struct {
 
 // PostFilesCompleteParams defines parameters for PostFilesComplete.
 type PostFilesCompleteParams struct {
+	// XAppVersion Версия мобильного приложения в формате MAJOR.MINOR.PATCH; приложение отправляет её в каждом запросе. Используется только для диагностики (лог, тег Sentry): отсутствие или некорректное значение не приводят к ошибке и не меняют ответ.
+	XAppVersion *AppVersion `json:"X-App-Version,omitempty"`
+}
+
+// PostFilesMakeFirstParams defines parameters for PostFilesMakeFirst.
+type PostFilesMakeFirstParams struct {
 	// XAppVersion Версия мобильного приложения в формате MAJOR.MINOR.PATCH; приложение отправляет её в каждом запросе. Используется только для диагностики (лог, тег Sentry): отсутствие или некорректное значение не приводят к ошибке и не меняют ответ.
 	XAppVersion *AppVersion `json:"X-App-Version,omitempty"`
 }

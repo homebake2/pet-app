@@ -46,7 +46,8 @@ type ownerCardinality int
 
 const (
 	// cardinalityExactlyOne — у владельца не может быть больше одного файла;
-	// подтверждение новой загрузки заменяет предыдущую (см. pet_photo).
+	// подтверждение новой загрузки заменяет предыдущую (среди зарегистрированных
+	// типов сейчас не используется).
 	cardinalityExactlyOne ownerCardinality = iota
 	// cardinalityUpToN — у владельца может быть до maxCount подтверждённых
 	// файлов; подтверждение сверх лимита даёт 409, а не тихую замену (см.
@@ -75,6 +76,9 @@ type ownerTypeSpec struct {
 	// напоминания и самого напоминания файлы вместе должны помещаться в один
 	// факт (до 10), поэтому лимит одного зависит от числа файлов другого.
 	effectiveMaxCount func(ownerID uuid.UUID) (int, error)
+	// supportsMakeFirst — доступна ли для owner_type операция POST
+	// /files/{file_id}/make-first («Сделать файл первым»); для остальных — 400.
+	supportsMakeFirst bool
 	// checkOwnership определяет право userID на операции записи с файлами
 	// ownerID (загрузка, подтверждение, удаление): AccessNone — владельца нет,
 	// он удалён либо недоступен пользователю (единый 404, см. «Общие
@@ -88,19 +92,21 @@ type ownerTypeSpec struct {
 // ownerTypeRegistry — статическая таблица «owner_type → { проверка владения,
 // кардинальность, допустимые content-type }», см. «Общие требования: Файлы
 // сущностей», раздел «Реестр типов владельцев». pet_photo — первое
-// подключение, кардинальность «ровно 1» (см. «Фотография питомца —
+// подключение, кардинальность «до 5» (см. «Фотография питомца —
 // Backend»); event_file — второе, кардинальность «до 10» (см. «Файлы
 // события — Backend»). Будущие owner_type добавляются сюда отдельной
 // работой, сами хендлеры ниже не меняются.
 var ownerTypeRegistry = map[string]ownerTypeSpec{
-	"pet_photo": {
-		cardinality: cardinalityExactlyOne,
+	petPhotoOwnerType: {
+		cardinality: cardinalityUpToN,
+		maxCount:    petPhotoMaxCount,
 		allowedContentTypes: map[string]bool{
 			"image/jpeg": true,
 			"image/png":  true,
 			"image/webp": true,
 		},
-		checkOwnership: database.CheckPetFileAccess,
+		checkOwnership:    database.CheckPetFileAccess,
+		supportsMakeFirst: true,
 	},
 	eventFileOwnerType: {
 		cardinality: cardinalityUpToN,
@@ -181,7 +187,8 @@ var ownerTypeRegistry = map[string]ownerTypeSpec{
 	},
 }
 
-// FilesByIDHandler маршрутизирует /files/{file_id} и /files/{file_id}/complete.
+// FilesByIDHandler маршрутизирует /files/{file_id}, /files/{file_id}/complete
+// и /files/{file_id}/make-first.
 // Точный путь /files/upload-url зарегистрирован отдельно в NewMux и выигрывает
 // у этого поддерева — та же идиома, что и /events/stats против /events/.
 func FilesByIDHandler(w http.ResponseWriter, r *http.Request) {
@@ -193,6 +200,15 @@ func FilesByIDHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		FilesCompleteHandler(w, r, segments[0])
+		return
+	}
+
+	if len(segments) == 2 && segments[1] == "make-first" {
+		if r.Method != http.MethodPost {
+			writeError(w, http.StatusMethodNotAllowed, openapi.BADREQUEST, "Method not allowed")
+			return
+		}
+		FilesMakeFirstHandler(w, r, segments[0])
 		return
 	}
 
@@ -398,6 +414,48 @@ func FilesDeleteHandler(w http.ResponseWriter, r *http.Request, fileIDStr string
 	// вместе с последней ссылкой.
 	if objectOrphaned {
 		bestEffortDeleteObject(r.Context(), objectKey)
+	}
+
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// FilesMakeFirstHandler обрабатывает POST /files/{file_id}/make-first —
+// «Сделать файл первым».
+func FilesMakeFirstHandler(w http.ResponseWriter, r *http.Request, fileIDStr string) {
+	fileID, err := uuid.Parse(fileIDStr)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, openapi.BADREQUEST, "Некорректный id файла")
+		return
+	}
+
+	userID, ok := requireUserID(w, r)
+	if !ok {
+		return
+	}
+
+	file, ok := resolveOwnedFile(w, fileID, userID)
+	if !ok {
+		return
+	}
+
+	// Операция применима только к подтверждённой строке.
+	if !file.ConfirmedAt.Valid {
+		writeError(w, http.StatusNotFound, openapi.NOTFOUND, "Файл не найден")
+		return
+	}
+
+	if !ownerTypeRegistry[file.OwnerType].supportsMakeFirst {
+		writeError(w, http.StatusBadRequest, openapi.BADREQUEST, "Операция не поддерживается для данного owner_type")
+		return
+	}
+
+	if err := database.MakeFileFirst(file.ID, file.OwnerType, file.OwnerID); err != nil {
+		if err == sql.ErrNoRows {
+			writeError(w, http.StatusNotFound, openapi.NOTFOUND, "Файл не найден")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, openapi.INTERNALERROR, "Не удалось изменить порядок файлов")
+		return
 	}
 
 	w.WriteHeader(http.StatusNoContent)

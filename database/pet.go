@@ -299,6 +299,9 @@ func GetPetForUser(petID uuid.UUID, userID string) (*models.PetIdResponse, error
 		Access:     access,
 		Shared:     shared,
 		Owner:      owner,
+		// photos заполняется отдельно (handlers.attachPetPhoto); по умолчанию
+		// пустой массив, а не null, как требует контракт.
+		Photos: []models.PetPhoto{},
 	}
 
 	if petDB.Gender.Valid {

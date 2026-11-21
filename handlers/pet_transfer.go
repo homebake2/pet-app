@@ -305,7 +305,7 @@ func previewPetTransfer(w http.ResponseWriter, r *http.Request, userID, code str
 // petTransferPhotoURL возвращает presigned GET URL фотографии питомца либо
 // nil, если фотографии нет. При ошибке сама пишет ответ и возвращает ok=false.
 func petTransferPhotoURL(w http.ResponseWriter, r *http.Request, petID uuid.UUID) (url *string, ok bool) {
-	file, err := database.GetConfirmedFileForOwner(petPhotoOwnerType, petID)
+	file, err := database.GetFirstConfirmedFileForOwner(petPhotoOwnerType, petID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, true

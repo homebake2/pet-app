@@ -266,6 +266,14 @@ type CreatePetRequest struct {
 	GroupSize        *int     `json:"group_size,omitempty"`
 }
 
+// PetPhoto — элемент photos детального ответа питомца: file_id нужен клиенту
+// для DELETE /files/{file_id} и POST /files/{file_id}/make-first, url — presigned
+// GET URL.
+type PetPhoto struct {
+	FileID string `json:"file_id"`
+	URL    string `json:"url"`
+}
+
 type PetItem struct {
 	ID      string `json:"id"`
 	Name    string `json:"name"`
@@ -343,13 +351,12 @@ type PetIdResponse struct {
 	Shared bool `json:"shared"`
 	// Owner — владелец питомца.
 	Owner PetOwnerRef `json:"owner"`
-	// PhotoURL — presigned GET URL на текущую фотографию питомца; null, если
-	// фотографии нет. PhotoFileID — id соответствующей строки file, нужен
-	// клиенту для DELETE /files/{file_id}. Оба вычисляются на чтении join'ом
-	// к таблице file, сама таблица pet полем для фотографии не дополняется
-	// (см. «Фотография питомца — Backend»).
-	PhotoURL    *string `json:"photo_url"`
-	PhotoFileID *string `json:"photo_file_id"`
+	// Photos — фотографии питомца по position ASC (не более 5), пустой массив,
+	// если их нет; PhotoURL — url первой (основной) или null. Вычисляются на
+	// чтении join'ом к таблице file, сама таблица pet полем для фотографии не
+	// дополняется (см. «Фотография питомца — Backend»).
+	Photos   []PetPhoto `json:"photos"`
+	PhotoURL *string    `json:"photo_url"`
 	// Weight — текущий вес питомца в кг, вычисляется как amount последнего по
 	// date_time события типа weight; null, если таких событий нет. Не
 	// хранится как отдельное поле питомца (см. «Вес питомца — Backend»).

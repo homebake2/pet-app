@@ -1,7 +1,6 @@
 package handlers
 
 import (
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -22,19 +21,29 @@ import (
 // сущностей (см. handlers/files.go, «Фотография питомца — Backend»).
 const petPhotoOwnerType = "pet_photo"
 
-// attachPetPhoto заполняет photo_url/photo_file_id детального ответа
-// питомца по подтверждённой строке file (кардинальность «ровно 1», см.
-// «Фотография питомца — Backend», раздел «Чтение»). Если фотографии нет —
-// оба поля остаются nil. Отдельная проверка владения не нужна: она уже
-// выполнена при выборке самого питомца (resolveOwnedPet).
+// petPhotoMaxCount — лимит кардинальности «до N» для pet_photo (см.
+// «Фотография питомца — Backend»).
+const petPhotoMaxCount = 5
+
+// attachPetPhoto заполняет photos (по position ASC, не более
+// petPhotoMaxCount) и photo_url (url первой) детального ответа питомца по
+// подтверждённым строкам file (см. «Фотография питомца — Backend», раздел
+// «Чтение»). Если фотографий нет — photos пустой массив, photo_url nil.
+// Отдельная проверка владения не нужна: она уже выполнена при выборке самого
+// питомца.
 func attachPetPhoto(w http.ResponseWriter, r *http.Request, petID uuid.UUID, pet *models.PetIdResponse) bool {
-	file, err := database.GetConfirmedFileForOwner(petPhotoOwnerType, petID)
+	files, err := database.GetFilesForOwner(petPhotoOwnerType, petID)
 	if err != nil {
-		if err == sql.ErrNoRows {
-			return true
-		}
-		writeError(w, http.StatusInternalServerError, openapi.INTERNALERROR, "Ошибка получения фотографии питомца")
+		writeError(w, http.StatusInternalServerError, openapi.INTERNALERROR, "Ошибка получения фотографий питомца")
 		return false
+	}
+	if len(files) > petPhotoMaxCount {
+		files = files[:petPhotoMaxCount]
+	}
+
+	pet.Photos = make([]models.PetPhoto, 0, len(files))
+	if len(files) == 0 {
+		return true
 	}
 
 	if storage == nil {
@@ -42,15 +51,17 @@ func attachPetPhoto(w http.ResponseWriter, r *http.Request, petID uuid.UUID, pet
 		return false
 	}
 
-	url, err := storage.PresignGetURL(r.Context(), file.ObjectKey)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, openapi.INTERNALERROR, "Не удалось подписать ссылку на фотографию")
-		return false
+	for _, file := range files {
+		url, err := storage.PresignGetURL(r.Context(), file.ObjectKey)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, openapi.INTERNALERROR, "Не удалось подписать ссылку на фотографию")
+			return false
+		}
+		pet.Photos = append(pet.Photos, models.PetPhoto{FileID: file.ID.String(), URL: url})
 	}
 
-	fileIDStr := file.ID.String()
-	pet.PhotoURL = &url
-	pet.PhotoFileID = &fileIDStr
+	firstURL := pet.Photos[0].URL
+	pet.PhotoURL = &firstURL
 	return true
 }
 
@@ -59,7 +70,7 @@ func attachPetPhoto(w http.ResponseWriter, r *http.Request, petID uuid.UUID, pet
 // требуют сети, поэтому цикл по каждому найденному файлу не создаёт лишних
 // обращений к БД).
 func attachPetPhotos(w http.ResponseWriter, r *http.Request, petIDs []uuid.UUID, items []models.PetItem) bool {
-	files, err := database.GetConfirmedFilesForOwners(petPhotoOwnerType, petIDs)
+	files, err := database.GetFirstConfirmedFilesForOwners(petPhotoOwnerType, petIDs)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, openapi.INTERNALERROR, "Ошибка получения фотографий питомцев")
 		return false

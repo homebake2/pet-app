@@ -159,6 +159,76 @@ func ConfirmFileUpToN(id uuid.UUID, ownerType string, ownerID uuid.UUID, limit i
 	return false, nil
 }
 
+// MakeFileFirst делает подтверждённую строку id первой в порядке своей пары
+// (ownerType, ownerID): в одной транзакции она получает position = 0, остальные
+// подтверждённые строки сохраняют относительный порядок и получают 1..k (см.
+// «Общие требования: Файлы сущностей», раздел «Сделать файл первым»). Если
+// строка уже первая, состояние не меняется. sql.ErrNoRows — строка id больше
+// не подтверждена/не существует. Advisory-lock тот же, что в ConfirmFileUpToN,
+// чтобы перестановка не пересекалась с конкурентным подтверждением загрузки.
+func MakeFileFirst(id uuid.UUID, ownerType string, ownerID uuid.UUID) error {
+	tx, err := DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.Exec(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, ownerType+"|"+ownerID.String()); err != nil {
+		return err
+	}
+
+	rows, err := tx.Query(`
+		SELECT id FROM file
+		WHERE owner_type = $1 AND owner_id = $2 AND confirmed_at IS NOT NULL
+		ORDER BY position ASC, created_at ASC
+	`, ownerType, ownerID)
+	if err != nil {
+		return err
+	}
+	var ids []uuid.UUID
+	for rows.Next() {
+		var rowID uuid.UUID
+		if err := rows.Scan(&rowID); err != nil {
+			rows.Close()
+			return err
+		}
+		ids = append(ids, rowID)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+
+	found := false
+	for _, rowID := range ids {
+		if rowID == id {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return sql.ErrNoRows
+	}
+	if ids[0] == id {
+		return nil
+	}
+
+	if _, err := tx.Exec(`
+		UPDATE file SET position = ordered.new_position
+		FROM (
+			SELECT id, ROW_NUMBER() OVER (ORDER BY (id = $3) DESC, position ASC, created_at ASC) - 1 AS new_position
+			FROM file
+			WHERE owner_type = $1 AND owner_id = $2 AND confirmed_at IS NOT NULL
+		) AS ordered
+		WHERE file.id = ordered.id
+	`, ownerType, ownerID, id); err != nil {
+		return err
+	}
+
+	return tx.Commit()
+}
+
 // DeleteFileByID удаляет строку file по id и возвращает её object_key.
 // objectOrphaned=true означает, что после удаления ни одна другая строка
 // file не указывает на тот же объект (ссылочные строки file делят object_key,
@@ -302,15 +372,17 @@ func CopyFilesAsReferencesWith(exec dbExecutor, userID string, sources []FileOwn
 	return position, nil
 }
 
-// GetConfirmedFileForOwner ищет единственную подтверждённую строку file для
-// пары (ownerType, ownerID) — используется чтением сущности с кардинальностью
-// «ровно 1» (например, photo_url питомца). sql.ErrNoRows — фотографии нет.
-func GetConfirmedFileForOwner(ownerType string, ownerID uuid.UUID) (*models.FileDB, error) {
+// GetFirstConfirmedFileForOwner ищет первую по position подтверждённую строку
+// file для пары (ownerType, ownerID) — основную фотографию питомца
+// (photo_url). sql.ErrNoRows — файлов нет.
+func GetFirstConfirmedFileForOwner(ownerType string, ownerID uuid.UUID) (*models.FileDB, error) {
 	var f models.FileDB
 	err := DB.QueryRow(`
 		SELECT id, owner_type, owner_id, user_id, object_key, content_type, filename, position, confirmed_at, created_at
 		FROM file
 		WHERE owner_type = $1 AND owner_id = $2 AND confirmed_at IS NOT NULL
+		ORDER BY position ASC, created_at ASC
+		LIMIT 1
 	`, ownerType, ownerID).Scan(&f.ID, &f.OwnerType, &f.OwnerID, &f.UserID, &f.ObjectKey, &f.ContentType, &f.Filename, &f.Position, &f.ConfirmedAt, &f.CreatedAt)
 	if err != nil {
 		return nil, err
@@ -318,19 +390,21 @@ func GetConfirmedFileForOwner(ownerType string, ownerID uuid.UUID) (*models.File
 	return &f, nil
 }
 
-// GetConfirmedFilesForOwners — батч-версия GetConfirmedFileForOwner для
-// списков (например, GET /pet): один запрос под все ownerID вместо N+1.
-// Возвращает только найденные строки, ключ — owner_id.
-func GetConfirmedFilesForOwners(ownerType string, ownerIDs []uuid.UUID) (map[uuid.UUID]models.FileDB, error) {
+// GetFirstConfirmedFilesForOwners — батч-версия GetFirstConfirmedFileForOwner
+// для списков (например, GET /pet): один запрос под все ownerID вместо N+1,
+// по одной (первой по position) строке на владельца. Возвращает только
+// найденные строки, ключ — owner_id.
+func GetFirstConfirmedFilesForOwners(ownerType string, ownerIDs []uuid.UUID) (map[uuid.UUID]models.FileDB, error) {
 	result := make(map[uuid.UUID]models.FileDB, len(ownerIDs))
 	if len(ownerIDs) == 0 {
 		return result, nil
 	}
 
 	rows, err := DB.Query(`
-		SELECT id, owner_type, owner_id, user_id, object_key, content_type, filename, position, confirmed_at, created_at
+		SELECT DISTINCT ON (owner_id) id, owner_type, owner_id, user_id, object_key, content_type, filename, position, confirmed_at, created_at
 		FROM file
 		WHERE owner_type = $1 AND owner_id = ANY($2) AND confirmed_at IS NOT NULL
+		ORDER BY owner_id, position ASC, created_at ASC
 	`, ownerType, pq.Array(ownerIDs))
 	if err != nil {
 		return nil, err
