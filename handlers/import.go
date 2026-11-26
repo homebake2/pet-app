@@ -158,6 +158,9 @@ func validateImportEvent(event models.ImportLocalDataEvent) string {
 		return "Поле notes события не должно превышать 500 символов"
 	}
 
+	if event.DateOnly() {
+		return validateFactCalendarDate(parsedDate)
+	}
 	if msg := validateFactDate(parsedDate); msg != "" {
 		return msg
 	}
@@ -213,8 +216,13 @@ func validateImportVaccination(v models.ImportVaccination) string {
 		return msg
 	}
 	hasNextDate := v.NextDate != nil && *v.NextDate != ""
-	if v.NextTime != nil && *v.NextTime != "" && !hasNextDate {
-		return "Поле next_time допускается только при заданной next_date"
+	if v.CompletedOn != nil && *v.CompletedOn != "" {
+		if !isValidDateOnly(*v.CompletedOn) {
+			return "Некорректный формат completed_on, ожидается YYYY-MM-DD"
+		}
+		if v.CompletedAt == nil || *v.CompletedAt == "" {
+			return "Поле completed_on допускается только вместе с completed_at"
+		}
 	}
 	if v.CompletedAt != nil && *v.CompletedAt != "" {
 		if _, err := time.Parse(time.RFC3339, *v.CompletedAt); err != nil {
@@ -317,6 +325,9 @@ func validateImportReminderPlan(plan models.ImportReminderPlan) string {
 		EndDate:       plan.EndDate,
 	}); msg != "" {
 		return msg
+	}
+	if plan.RepeatIntervalDays != nil && (*plan.RepeatIntervalDays < 1 || *plan.RepeatIntervalDays > 3) {
+		return "Поле repeat_interval_days должно быть 1, 2 или 3"
 	}
 	if plan.Reminders == nil {
 		return "Поле reminders настроек напоминания обязательно"
@@ -475,6 +486,10 @@ func ImportLocalDataHandler(w http.ResponseWriter, r *http.Request) {
 	// planReferences — настройки напоминаний, на которые уже ссылается
 	// прививка либо лекарство: источник настроек один.
 	planReferences := make(map[string]bool, len(req.ReminderPlans))
+	// nextPlanReferences — настройки, на которые ссылается
+	// next_reminder_plan_local_id: только у них допустим повтор.
+	nextPlanReferences := make(map[string]bool)
+	vaccinationPets := make(map[string]string, len(req.Vaccinations))
 	vaccinationLocalIDs := make(map[string]bool, len(req.Vaccinations))
 	for _, v := range req.Vaccinations {
 		if msg := validateImportVaccination(v); msg != "" {
@@ -490,6 +505,10 @@ func ImportLocalDataHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		vaccinationLocalIDs[v.LocalID] = true
+		vaccinationPets[v.LocalID] = v.PetLocalID
+		if v.NextReminderPlanLocalID != nil && *v.NextReminderPlanLocalID != "" {
+			nextPlanReferences[*v.NextReminderPlanLocalID] = true
+		}
 
 		// Настройки напоминания на следующую дату и дополнительных
 		// напоминаний уже созданы клиентом локально: сервер переносит их как
@@ -522,6 +541,17 @@ func ImportLocalDataHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		if v.AdministeredEventLocalID != nil && *v.AdministeredEventLocalID != "" && !eventLocalIDs[*v.AdministeredEventLocalID] {
 			writeError(w, http.StatusBadRequest, openapi.VALIDATIONERROR, "Поле administered_event_local_id прививки не совпадает ни с одним local_id событий запроса")
+			return
+		}
+	}
+
+	if msg := validateImportVaccinationChains(req.Vaccinations, vaccinationPets); msg != "" {
+		writeError(w, http.StatusBadRequest, openapi.VALIDATIONERROR, msg)
+		return
+	}
+	for _, plan := range req.ReminderPlans {
+		if plan.RepeatIntervalDays != nil && !nextPlanReferences[plan.LocalID] {
+			writeError(w, http.StatusBadRequest, openapi.VALIDATIONERROR, "Поле repeat_interval_days допускается только у настроек, на которые ссылается next_reminder_plan_local_id вакцинации")
 			return
 		}
 	}
@@ -627,4 +657,48 @@ func ImportLocalDataHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, result)
+}
+
+// validateImportVaccinationChains проверяет previous_vaccination_local_id
+// вакцинаций запроса: ссылка на другую вакцинацию того же питомца из этого же
+// запроса, не на себя, без циклов, не более одного продолжения на вакцинацию.
+// vaccinationPets — pet_local_id по local_id вакцинаций.
+func validateImportVaccinationChains(vaccinations []models.ImportVaccination, vaccinationPets map[string]string) string {
+	previousOf := make(map[string]string, len(vaccinations))
+	successors := make(map[string]int, len(vaccinations))
+	for _, v := range vaccinations {
+		if v.PreviousVaccinationLocalID == nil || *v.PreviousVaccinationLocalID == "" {
+			continue
+		}
+		previous := *v.PreviousVaccinationLocalID
+		if previous == v.LocalID {
+			return "Поле previous_vaccination_local_id не может ссылаться на саму вакцинацию"
+		}
+		previousPet, found := vaccinationPets[previous]
+		if !found {
+			return "Поле previous_vaccination_local_id не совпадает ни с одним local_id вакцинаций запроса"
+		}
+		if previousPet != v.PetLocalID {
+			return "Поле previous_vaccination_local_id должно ссылаться на вакцинацию того же питомца"
+		}
+		successors[previous]++
+		if successors[previous] > 1 {
+			return "У одной вакцинации не может быть более одного продолжения"
+		}
+		previousOf[v.LocalID] = previous
+	}
+	for start := range previousOf {
+		current := start
+		for steps := 0; steps <= len(previousOf); steps++ {
+			next, linked := previousOf[current]
+			if !linked {
+				break
+			}
+			if next == start {
+				return "Связи previous_vaccination_local_id образуют цикл"
+			}
+			current = next
+		}
+	}
+	return ""
 }

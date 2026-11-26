@@ -136,8 +136,8 @@ func TestGetPetVaccinationsHandler_Success(t *testing.T) {
 	mock := setupMockDB(t)
 	expectTokensValid(mock, testUserID)
 	expectPetRole(mock, "owner")
-	mock.ExpectQuery(`SELECT id, pet_id, name, administered_date, to_char\(administered_time, 'HH24:MI'\), next_date, to_char\(next_time, 'HH24:MI'\), completed_at, administered_event_id, next_plan_id, deleted_at\s+FROM vaccination`).
-		WillReturnRows(sqlmock.NewRows(vaccinationColumns))
+	mock.ExpectQuery(`SELECT v\.id, v\.pet_id[\s\S]+FROM vaccination v`).
+		WillReturnRows(newVaccinationRows().Rows)
 
 	w := httptest.NewRecorder()
 	r := petRequest(t, http.MethodGet, vaccinationsPath, nil, true)
@@ -150,9 +150,40 @@ func TestGetPetVaccinationsHandler_Success(t *testing.T) {
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
-var vaccinationSelect = `SELECT id, pet_id, name, administered_date, to_char\(administered_time, 'HH24:MI'\), next_date, to_char\(next_time, 'HH24:MI'\), completed_at, administered_event_id, next_plan_id, deleted_at\s+FROM vaccination\s+WHERE id = \$1 AND deleted_at IS NULL`
+var vaccinationSelect = `FROM vaccination v\s+WHERE v\.id = \$1 AND v\.deleted_at IS NULL`
 
-var vaccinationColumns = []string{"id", "pet_id", "name", "administered_date", "administered_time", "next_date", "next_time", "completed_at", "administered_event_id", "next_plan_id", "deleted_at"}
+var vaccinationColumns = []string{
+	"id", "pet_id", "name", "administered_date", "administered_time", "next_date", "completed_at", "completed_on",
+	"previous_vaccination_id", "has_successor", "manufacturer", "batch_number", "batch_expires_on", "clinic", "veterinarian",
+	"administered_event_id", "next_plan_id", "next_reminder_time", "repeat_interval_days", "deleted_at",
+}
+
+// legacyVaccinationRows принимает строки в сокращённом виде (id, pet_id, name,
+// administered_date, administered_time, next_date, next_reminder_time,
+// completed_at, administered_event_id, next_plan_id, deleted_at) и дополняет
+// их остальными столбцами прививки значениями по умолчанию.
+type legacyVaccinationRows struct{ *sqlmock.Rows }
+
+func newVaccinationRows() legacyVaccinationRows {
+	return legacyVaccinationRows{sqlmock.NewRows(vaccinationColumns)}
+}
+
+func (l legacyVaccinationRows) AddRow(v ...driver.Value) *sqlmock.Rows {
+	if len(v) == len(vaccinationColumns) {
+		return l.Rows.AddRow(v...)
+	}
+	var completedOn driver.Value
+	if completedAt, ok := v[7].(time.Time); ok {
+		completedOn = completedAt.UTC().Truncate(24 * time.Hour)
+	}
+	var reminderTime driver.Value
+	if v[9] != nil {
+		reminderTime = "09:00"
+	}
+	return l.Rows.AddRow(v[0], v[1], v[2], v[3], v[4], v[5], v[7], completedOn,
+		nil, false, nil, nil, nil, nil, nil,
+		v[8], v[9], reminderTime, nil, v[10])
+}
 
 const (
 	testVaccinationID       = "55555555-5555-5555-5555-555555555555"
@@ -166,13 +197,13 @@ const vaccinationExtrasRe = `FROM reminder_plan p\s+WHERE p\.source = .vaccinati
 
 var vaccinationExtraPlanColumns = []string{
 	"id", "user_id", "source", "source_id", "type", "value", "notes", "frequency_type", "weekdays", "interval_days",
-	"times", "start_date", "end_date", "tz", "created_at",
+	"times", "start_date", "end_date", "tz", "created_at", "repeat_interval_days",
 }
 
 func vaccinationExtraPlanRow(planID, date, timeOfDay string) []driver.Value {
 	return []driver.Value{
-		planID, testUserID, "vaccination_extra", testVaccinationID, "vaccination", []byte(`{"name":"Rabies","vaccination_at":"2098-01-02T10:00:00Z"}`), nil, "once", nil, nil,
-		"{" + timeOfDay + "}", timeParse(date), nil, "UTC", time.Now(),
+		planID, testUserID, "vaccination_extra", testVaccinationID, "vaccination", []byte(`{"name":"Rabies","vaccination_date":"2098-01-02"}`), nil, "once", nil, nil,
+		"{" + timeOfDay + "}", timeParse(date), nil, "UTC", time.Now(), nil,
 	}
 }
 
@@ -190,12 +221,12 @@ func TestUpdateVaccinationHandler_Success(t *testing.T) {
 	mock := setupMockDB(t)
 	expectTokensValid(mock, testUserID)
 	mock.ExpectQuery(vaccinationSelect).
-		WillReturnRows(sqlmock.NewRows(vaccinationColumns).
+		WillReturnRows(newVaccinationRows().
 			AddRow(testVaccinationID, testPetID, "Rabies", timeParse("2024-01-01"), "00:00", nil, nil, nil, nil, nil, nil))
 	expectPetBelongsToUser(mock, true)
 	mock.ExpectBegin()
 	mock.ExpectQuery(vaccinationSelect).
-		WillReturnRows(sqlmock.NewRows(vaccinationColumns).
+		WillReturnRows(newVaccinationRows().
 			AddRow(testVaccinationID, testPetID, "Rabies", timeParse("2024-01-01"), "00:00", nil, nil, nil, nil, nil, nil))
 	expectVaccinationExtras(mock)
 	mock.ExpectExec(`UPDATE vaccination SET`).
@@ -216,7 +247,7 @@ func TestUpdateVaccinationHandler_MissingTimeZone(t *testing.T) {
 	mock := setupMockDB(t)
 	expectTokensValid(mock, testUserID)
 	mock.ExpectQuery(vaccinationSelect).
-		WillReturnRows(sqlmock.NewRows(vaccinationColumns).
+		WillReturnRows(newVaccinationRows().
 			AddRow(testVaccinationID, testPetID, "Rabies", timeParse("2024-01-01"), "00:00", nil, nil, nil, nil, nil, nil))
 	expectPetBelongsToUser(mock, true)
 
@@ -235,7 +266,7 @@ func TestUpdateVaccinationHandler_InvalidTimeZone(t *testing.T) {
 			mock := setupMockDB(t)
 			expectTokensValid(mock, testUserID)
 			mock.ExpectQuery(vaccinationSelect).
-				WillReturnRows(sqlmock.NewRows(vaccinationColumns).
+				WillReturnRows(newVaccinationRows().
 					AddRow(testVaccinationID, testPetID, "Rabies", timeParse("2024-01-01"), "00:00", nil, nil, nil, nil, nil, nil))
 			expectPetBelongsToUser(mock, true)
 
@@ -254,7 +285,7 @@ func TestUpdateVaccinationHandler_NotOwned(t *testing.T) {
 	mock := setupMockDB(t)
 	expectTokensValid(mock, testUserID)
 	mock.ExpectQuery(vaccinationSelect).
-		WillReturnRows(sqlmock.NewRows(vaccinationColumns).
+		WillReturnRows(newVaccinationRows().
 			AddRow(testVaccinationID, testPetID, "Rabies", timeParse("2024-01-01"), "00:00", nil, nil, nil, nil, nil, nil))
 	expectPetBelongsToUser(mock, false)
 
@@ -323,7 +354,7 @@ func TestCreateVaccinationHandler_ReminderCreatesPlan(t *testing.T) {
 	mock.ExpectExec(`INSERT INTO reminder_plan \(`).
 		WithArgs(sqlmock.AnyArg(), uuid.MustParse(testUserID), "vaccination", uuid.MustParse(testVaccinationID), "vaccination",
 			`{"name":"Rabies"}`, sqlmock.AnyArg(), "once", sqlmock.AnyArg(), sqlmock.AnyArg(),
-			sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), "Europe/Moscow").
+			sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), "Europe/Moscow", sqlmock.AnyArg()).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(`INSERT INTO reminder_plan_pet`).WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(`INSERT INTO reminder \(id, plan_id, remind_at, notes\)`).
@@ -338,7 +369,7 @@ func TestCreateVaccinationHandler_ReminderCreatesPlan(t *testing.T) {
 	nextTime := "09:30"
 	w := httptest.NewRecorder()
 	r := petRequest(t, http.MethodPost, vaccinationsPath+"?tz=Europe/Moscow", models.CreateVaccinationRequest{
-		Name: "Rabies", AdministeredDate: "2024-01-01", NextDate: &nextDate, AddReminderOnNext: &addReminder, NextTime: &nextTime,
+		Name: "Rabies", AdministeredDate: "2024-01-01", NextDate: &nextDate, AddReminderOnNext: &addReminder, NextReminderTime: &nextTime,
 	}, true)
 	CreateVaccinationHandler(w, r, uuid.MustParse(testPetID))
 
@@ -358,7 +389,7 @@ func TestCreateVaccinationHandler_FactInClientTimeZone(t *testing.T) {
 	expectPetOwnedForCreate(mock)
 	mock.ExpectBegin()
 	mock.ExpectQuery(`INSERT INTO event \(`).
-		WithArgs(testUserID, mustRFC3339("2024-01-01T06:30:00Z"), "vaccination", sqlmock.AnyArg(), `{"name":"Rabies"}`, sqlmock.AnyArg()).
+		WithArgs(testUserID, mustRFC3339("2024-01-01T06:30:00Z"), "vaccination", sqlmock.AnyArg(), `{"name":"Rabies"}`, sqlmock.AnyArg(), true).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(testAdministeredEventID))
 	mock.ExpectExec(`INSERT INTO event_pet`).WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery(`INSERT INTO vaccination`).
@@ -383,7 +414,7 @@ func TestDeleteVaccinationHandler_DeletesLinkedRecords(t *testing.T) {
 	mock := setupMockDB(t)
 	expectTokensValid(mock, testUserID)
 	mock.ExpectQuery(vaccinationSelect).
-		WillReturnRows(sqlmock.NewRows(vaccinationColumns).
+		WillReturnRows(newVaccinationRows().
 			AddRow(testVaccinationID, testPetID, "Rabies", timeParse("2024-01-01"), "00:00", timeParse("2025-01-01"), "10:00", nil, testAdministeredEventID, testNextPlanID, nil))
 	expectPetBelongsToUser(mock, true)
 	mock.ExpectBegin()
@@ -410,7 +441,7 @@ func TestDeleteVaccinationHandler_Success(t *testing.T) {
 	mock := setupMockDB(t)
 	expectTokensValid(mock, testUserID)
 	mock.ExpectQuery(vaccinationSelect).
-		WillReturnRows(sqlmock.NewRows(vaccinationColumns).
+		WillReturnRows(newVaccinationRows().
 			AddRow(testVaccinationID, testPetID, "Rabies", timeParse("2024-01-01"), "00:00", nil, nil, nil, nil, nil, nil))
 	expectPetBelongsToUser(mock, true)
 	mock.ExpectBegin()
@@ -777,7 +808,7 @@ func TestCreateMedicationHandler_AddRemindersCreatesPlanAndReminders(t *testing.
 	mock.ExpectExec(`INSERT INTO reminder_plan \(`).
 		WithArgs(sqlmock.AnyArg(), uuid.MustParse(testUserID), "medication", uuid.MustParse(newID), "medication",
 			`{"name":"Amoxicillin"}`, "1 tablet", "daily", sqlmock.AnyArg(), sqlmock.AnyArg(),
-			sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), "Europe/Moscow").
+			sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), "Europe/Moscow", sqlmock.AnyArg()).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(`INSERT INTO reminder_plan_pet`).WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(`INSERT INTO reminder \(id, plan_id, remind_at, notes\)`).
@@ -1072,13 +1103,13 @@ func TestUpdateMedicationHandler_NoRegenerate_KeepsReminders(t *testing.T) {
 // имя питомца + название источника).
 var reminderPlanSelectColumns = []string{
 	"id", "user_id", "source", "source_id", "type", "value", "notes", "frequency_type", "weekdays", "interval_days",
-	"times", "start_date", "end_date", "tz", "created_at", "source_title",
+	"times", "start_date", "end_date", "tz", "created_at", "repeat_interval_days", "source_title",
 }
 
 func reminderPlanRow(medicationID string) []driver.Value {
 	return []driver.Value{
 		testNextPlanID, testUserID, "medication", medicationID, "medication", []byte(`{"name":"Amoxicillin"}`), "1 tablet", "daily", nil, nil,
-		"{08:00}", timeParse("2024-01-01"), nil, "UTC", time.Now(), "Amoxicillin",
+		"{08:00}", timeParse("2024-01-01"), nil, "UTC", time.Now(), nil, "Amoxicillin",
 	}
 }
 
@@ -1361,8 +1392,8 @@ func TestGetPetVaccinationsHandler_ReturnsAdministeredTime(t *testing.T) {
 	mock := setupMockDB(t)
 	expectTokensValid(mock, testUserID)
 	expectPetRole(mock, "owner")
-	mock.ExpectQuery(`FROM vaccination\s+WHERE pet_id = \$1 AND deleted_at IS NULL`).
-		WillReturnRows(sqlmock.NewRows(vaccinationColumns).
+	mock.ExpectQuery(`FROM vaccination v\s+WHERE v\.pet_id = \$1 AND v\.deleted_at IS NULL`).
+		WillReturnRows(newVaccinationRows().
 			AddRow(testVaccinationID, testPetID, "Rabies", timeParse("2024-01-01"), "09:30", nil, nil, nil, nil, nil, nil))
 	mock.ExpectQuery(`SELECT owner_id, COUNT\(\*\) FROM file`).
 		WillReturnRows(sqlmock.NewRows([]string{"owner_id", "count"}))
@@ -1378,20 +1409,21 @@ func TestGetPetVaccinationsHandler_ReturnsAdministeredTime(t *testing.T) {
 	var resp models.VaccinationListResponse
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
 	require.Len(t, resp.Items, 1)
-	assert.Equal(t, "09:30", resp.Items[0].AdministeredTime)
+	require.NotNil(t, resp.Items[0].AdministeredTime)
+	assert.Equal(t, "09:30", *resp.Items[0].AdministeredTime)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
 // POST сохраняет administered_time в прививке как HH:MM (секунды
-// отбрасываются); не переданное — полночь.
+// отбрасываются); не переданное — NULL (время не указано).
 func TestCreateVaccinationHandler_StoresAdministeredTime(t *testing.T) {
 	cases := []struct {
 		name     string
 		input    *string
-		expected string
+		expected any
 	}{
 		{"with seconds", strPtr("09:30:45"), "09:30"},
-		{"omitted", nil, "00:00"},
+		{"omitted", nil, nil},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -1401,7 +1433,7 @@ func TestCreateVaccinationHandler_StoresAdministeredTime(t *testing.T) {
 			mock.ExpectBegin()
 			expectVaccinationFactInsert(mock)
 			mock.ExpectQuery(`INSERT INTO vaccination`).
-				WithArgs(testPetID, "Rabies", sqlmock.AnyArg(), c.expected, sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), testUserID).
+				WithArgs(testPetID, "Rabies", sqlmock.AnyArg(), c.expected, sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), testUserID).
 				WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(testVaccinationID))
 			mock.ExpectCommit()
 
@@ -1423,16 +1455,16 @@ func TestUpdateVaccinationHandler_AdministeredTimeUpdatesField(t *testing.T) {
 	mock := setupMockDB(t)
 	expectTokensValid(mock, testUserID)
 	mock.ExpectQuery(vaccinationSelect).
-		WillReturnRows(sqlmock.NewRows(vaccinationColumns).
+		WillReturnRows(newVaccinationRows().
 			AddRow(testVaccinationID, testPetID, "Rabies", timeParse("2024-01-01"), "08:00", nil, nil, nil, nil, nil, nil))
 	expectPetBelongsToUser(mock, true)
 	mock.ExpectBegin()
 	mock.ExpectQuery(vaccinationSelect).
-		WillReturnRows(sqlmock.NewRows(vaccinationColumns).
+		WillReturnRows(newVaccinationRows().
 			AddRow(testVaccinationID, testPetID, "Rabies", timeParse("2024-01-01"), "08:00", nil, nil, nil, nil, nil, nil))
 	expectVaccinationFactInsert(mock)
 	expectVaccinationExtras(mock)
-	mock.ExpectExec(`UPDATE vaccination SET administered_time = \$1::time, administered_event_id = \$2 WHERE id = \$3`).
+	mock.ExpectExec(`UPDATE vaccination SET administered_time = \$1, administered_event_id = \$2 WHERE id = \$3`).
 		WithArgs("09:30", sqlmock.AnyArg(), testVaccinationID).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
@@ -1452,12 +1484,12 @@ func TestUpdateVaccinationHandler_AdministeredTimeKeptWhenOmitted(t *testing.T) 
 	mock := setupMockDB(t)
 	expectTokensValid(mock, testUserID)
 	mock.ExpectQuery(vaccinationSelect).
-		WillReturnRows(sqlmock.NewRows(vaccinationColumns).
+		WillReturnRows(newVaccinationRows().
 			AddRow(testVaccinationID, testPetID, "Rabies", timeParse("2024-01-01"), "08:00", nil, nil, nil, nil, nil, nil))
 	expectPetBelongsToUser(mock, true)
 	mock.ExpectBegin()
 	mock.ExpectQuery(vaccinationSelect).
-		WillReturnRows(sqlmock.NewRows(vaccinationColumns).
+		WillReturnRows(newVaccinationRows().
 			AddRow(testVaccinationID, testPetID, "Rabies", timeParse("2024-01-01"), "08:00", nil, nil, nil, nil, nil, nil))
 	expectVaccinationExtras(mock)
 	mock.ExpectExec(`UPDATE vaccination SET name = \$1 WHERE id = \$2`).

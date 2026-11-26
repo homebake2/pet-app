@@ -66,7 +66,7 @@ type ReminderFull struct {
 }
 
 const reminderPlanColumns = `p.id, p.user_id, p.source, p.source_id, p.type, p.value, p.notes, p.frequency_type,
-	p.weekdays, p.interval_days, p.times, p.start_date, p.end_date, p.tz, p.created_at`
+	p.weekdays, p.interval_days, p.times, p.start_date, p.end_date, p.tz, p.created_at, p.repeat_interval_days`
 
 const reminderPlanJoins = `
 	LEFT JOIN medication med ON p.source = 'medication' AND med.id = p.source_id
@@ -155,10 +155,10 @@ func InsertReminderPlanWith(exec dbExecutor, plan models.ReminderPlanDB, petIDs 
 		weekdays = sql.NullString{String: string(b), Valid: true}
 	}
 	_, err := exec.Exec(`
-		INSERT INTO reminder_plan (id, user_id, source, source_id, type, value, notes, frequency_type, weekdays, interval_days, times, start_date, end_date, tz)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+		INSERT INTO reminder_plan (id, user_id, source, source_id, type, value, notes, frequency_type, weekdays, interval_days, times, start_date, end_date, tz, repeat_interval_days)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
 	`, plan.ID, plan.UserID, plan.Source, plan.SourceID, plan.Type, string(plan.Value), plan.Notes, plan.FrequencyType,
-		weekdays, plan.IntervalDays, pq.Array(plan.Times), plan.StartDate, plan.EndDate, plan.TZ)
+		weekdays, plan.IntervalDays, pq.Array(plan.Times), plan.StartDate, plan.EndDate, plan.TZ, plan.RepeatIntervalDays)
 	if err != nil {
 		return err
 	}
@@ -246,6 +246,9 @@ type ReminderPlanUpdate struct {
 	Notes *string
 	// Schedule — новое расписание целиком; nil — не менять.
 	Schedule *ReminderPlanSchedule
+	// RepeatIntervalDays — повтор напоминания вакцинации (Valid=false — без
+	// повтора); nil — не менять.
+	RepeatIntervalDays *sql.NullInt64
 }
 
 // ReminderPlanSchedule — поля расписания настроек и часовой пояс, в котором
@@ -298,6 +301,9 @@ func UpdateReminderPlanWith(exec dbExecutor, planID uuid.UUID, upd ReminderPlanU
 		add("start_date", s.StartDate)
 		add("end_date", s.EndDate)
 		add("tz", s.TZ)
+	}
+	if upd.RepeatIntervalDays != nil {
+		add("repeat_interval_days", *upd.RepeatIntervalDays)
 	}
 	if len(setParts) == 0 {
 		return nil
@@ -565,7 +571,7 @@ func scanReminderPlanWithPrefix(scan func(dest ...any) error, prefix []any, suff
 	var value []byte
 	dest := append([]any{}, prefix...)
 	dest = append(dest, &p.ID, &p.UserID, &p.Source, &p.SourceID, &p.Type, &value, &p.Notes, &p.FrequencyType,
-		&weekdaysNS, &p.IntervalDays, pq.Array(&p.Times), &p.StartDate, &p.EndDate, &p.TZ, &p.CreatedAt)
+		&weekdaysNS, &p.IntervalDays, pq.Array(&p.Times), &p.StartDate, &p.EndDate, &p.TZ, &p.CreatedAt, &p.RepeatIntervalDays)
 	dest = append(dest, suffix...)
 	if err := scan(dest...); err != nil {
 		return p, err
@@ -631,6 +637,10 @@ type ReminderCalendarRow struct {
 	PlanUnclosedCount int
 	// AuthorID — пользователь, создавший настройки (reminder_plan.user_id).
 	AuthorID string
+	// RepeatIntervalDays — повтор напоминания на следующую вакцинацию; PlanTZ —
+	// часовой пояс настроек (по нему считаются моменты повторов).
+	RepeatIntervalDays sql.NullInt64
+	PlanTZ             string
 }
 
 // scanReminderCalendarRows читает строки напоминаний календаря и дополняет
@@ -642,7 +652,7 @@ func scanReminderCalendarRows(exec dbExecutor, rows *sql.Rows) ([]ReminderCalend
 		var it ReminderCalendarRow
 		var value []byte
 		if err := rows.Scan(&it.ID, &it.PlanID, &it.RemindAt, &it.ReminderNotes, &it.PlanNotes, &it.Type, &value,
-			&it.PlanSource, &it.PlanSourceTitle, &it.PlanUnclosedCount, &it.AuthorID); err != nil {
+			&it.PlanSource, &it.PlanSourceTitle, &it.PlanUnclosedCount, &it.AuthorID, &it.RepeatIntervalDays, &it.PlanTZ); err != nil {
 			return nil, err
 		}
 		it.Value = json.RawMessage(value)
@@ -673,7 +683,7 @@ var reminderCalendarSelect = `
 	SELECT r.id, r.plan_id, r.remind_at, r.notes, p.notes, p.type, p.value,
 	       p.source, COALESCE(med.name, vac.name),
 	       (SELECT COUNT(*) FROM reminder o WHERE o.plan_id = p.id AND o.closed_at IS NULL),
-	       p.user_id::text
+	       p.user_id::text, p.repeat_interval_days, p.tz
 	FROM reminder r
 	JOIN reminder_plan p ON p.id = r.plan_id` + reminderPlanJoins + `
 	WHERE r.closed_at IS NULL
@@ -836,4 +846,20 @@ func CopyPlanFilesFromReminderWith(exec dbExecutor, userID string, planID, remin
 		{OwnerType: ReminderFileOwnerType, OwnerID: reminderID},
 	}, ReminderPlanFileOwnerType, newPlanID)
 	return err
+}
+
+// GetPastRepeatingRemindersByUserID возвращает незавершённые напоминания с
+// remind_at < now по настройкам userID с повтором (repeat_interval_days):
+// напоминание наступило, но не закрыто, и его будущие повторы продолжаются
+// (см. «Напоминания — Backend», «Повторы напоминания вакцинации»).
+func GetPastRepeatingRemindersByUserID(userID string, now time.Time) ([]ReminderCalendarRow, error) {
+	rows, err := DB.Query(reminderCalendarSelect+`
+		AND p.repeat_interval_days IS NOT NULL
+		AND r.remind_at < $2
+		ORDER BY r.remind_at ASC, r.id ASC`, userID, now.UTC())
+	if err != nil {
+		log.Println("GetPastRepeatingRemindersByUserID error:", err)
+		return nil, err
+	}
+	return scanReminderCalendarRows(DB, rows)
 }

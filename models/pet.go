@@ -82,6 +82,9 @@ type CreateEventRequest struct {
 	Type   string          `json:"type"`            // обязательный
 	Notes  *string         `json:"notes,omitempty"` // необязательный
 	Value  json.RawMessage `json:"value"`           // обязательный
+	// HasTime не принимается: POST /events создаёт только события со временем.
+	// Поле нужно, чтобы отличить его присутствие в теле (400).
+	HasTime *bool `json:"has_time,omitempty"`
 }
 
 // EventFields — общие поля факта, не зависящие от набора питомцев; именно
@@ -91,6 +94,9 @@ type EventFields struct {
 	Type  string
 	Notes *string
 	Value json.RawMessage
+	// DateOnly — событие без времени (has_time = false): Date — календарная
+	// дата YYYY-MM-DDT00:00:00Z.
+	DateOnly bool
 }
 
 // Fields возвращает общие поля запроса создания события.
@@ -108,6 +114,9 @@ type UpdateEventRequest struct {
 	Type   *string          `json:"type,omitempty"`    // необязательный
 	Notes  *string          `json:"notes,omitempty"`   // необязательный
 	Value  *json.RawMessage `json:"value,omitempty"`   // необязательный
+	// HasTime не принимается: признак события без времени при PATCH
+	// сохраняется. Поле нужно, чтобы отличить его присутствие в теле (400).
+	HasTime *bool `json:"has_time,omitempty"`
 }
 
 // EventPetRef — питомец записи в ответах API (EventPetRef в спецификации).
@@ -130,6 +139,9 @@ type EventResponse struct {
 	Type  string          `json:"type"`
 	Value json.RawMessage `json:"value"`
 	Notes *string         `json:"notes,omitempty"`
+	// HasTime — false у события без времени (Date — календарная дата
+	// YYYY-MM-DDT00:00:00Z).
+	HasTime bool `json:"has_time"`
 	// Pets — видимые (не мягко удалённые) питомцы события.
 	Pets []EventPetRef `json:"pets"`
 	// Author — автор события; null, если ни одним из видимых питомцев не
@@ -143,12 +155,14 @@ type EventResponse struct {
 // EventDB — строка event. Питомцы события хранятся в event_pet и читаются
 // отдельно.
 type EventDB struct {
-	ID        uuid.UUID
-	UserID    uuid.UUID
-	Date      time.Time
-	Type      string
-	Notes     sql.NullString
-	Value     json.RawMessage
+	ID     uuid.UUID
+	UserID uuid.UUID
+	Date   time.Time
+	Type   string
+	Notes  sql.NullString
+	Value  json.RawMessage
+	// HasTime — false у события без времени.
+	HasTime   bool
 	DeletedAt sql.NullTime
 }
 

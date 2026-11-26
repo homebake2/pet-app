@@ -372,6 +372,14 @@ const (
 	VaccinationExtra ReminderSourceEnum = "vaccination_extra"
 )
 
+// Defines values for VaccinationReminderRepeatEnum.
+const (
+	Daily      VaccinationReminderRepeatEnum = "daily"
+	Every2Days VaccinationReminderRepeatEnum = "every_2_days"
+	Every3Days VaccinationReminderRepeatEnum = "every_3_days"
+	None       VaccinationReminderRepeatEnum = "none"
+)
+
 // Defines values for LanguageCode.
 const (
 	LanguageCodeEn LanguageCode = "en"
@@ -410,10 +418,13 @@ type ActivitiesCalendarItem struct {
 // ActivitiesDayItem Элемент календаря: факт (item_type=event) или незавершённое напоминание (item_type=reminder). У напоминания id — идентификатор напоминания, date — его remind_at, type/value/pets — из его настроек, notes — собственная заметка напоминания либо, если её нет, заметка настроек, files_count — файлы настроек плюс собственные файлы напоминания, plan_id/plan_source/plan_source_title/plan_unclosed_count — данные настроек. У факта этих полей нет.
 type ActivitiesDayItem struct {
 	// Author Автор записи; null, если питомцем пользуется один человек.
-	Author     *EventAuthor       `json:"author"`
-	Date       time.Time          `json:"date"`
-	FilesCount int                `json:"files_count"`
-	Id         openapi_types.UUID `json:"id"`
+	Author     *EventAuthor `json:"author"`
+	Date       time.Time    `json:"date"`
+	FilesCount int          `json:"files_count"`
+
+	// HasTime false — событие без времени: date содержит календарную дату как YYYY-MM-DDT00:00:00Z, время не показывается, календарный день не зависит от часового пояса.
+	HasTime *bool              `json:"has_time,omitempty"`
+	Id      openapi_types.UUID `json:"id"`
 
 	// ItemType event — факт (уже произошедшее событие), reminder — незавершённое напоминание.
 	ItemType ActivitiesItemTypeEnum `json:"item_type"`
@@ -546,12 +557,33 @@ type BannerTone string
 type CompleteReminderRequest struct {
 	// Done true — «выполнено» (создаётся факт), false — «не выполнено».
 	Done bool `json:"done"`
+
+	// PerformedDate Дата фактического выполнения (только при done=true, иначе 400). Трактуется в часовом поясе настроек. Без неё датой факта служит remind_at.
+	PerformedDate *openapi_types.Date `json:"performed_date"`
+
+	// PerformedTime Время фактического выполнения (HH:MM[:SS]); требует performed_date (иначе 400). С performed_date без performed_time факт создаётся без времени (has_time=false). Момент (без времени — дата) не позднее текущего — иначе 400.
+	PerformedTime *string `json:"performed_time"`
 }
 
 // CompleteReminderResponse defines model for CompleteReminderResponse.
 type CompleteReminderResponse struct {
 	// FactEventId Id факта, созданного при done=true; null при done=false.
 	FactEventId *openapi_types.UUID `json:"fact_event_id"`
+}
+
+// CompleteVaccinationRequest defines model for CompleteVaccinationRequest.
+type CompleteVaccinationRequest struct {
+	// PerformedDate Дата фактического выполнения следующей вакцинации; не позже текущей даты в поясе tz.
+	PerformedDate openapi_types.Date `json:"performed_date"`
+
+	// PerformedTime Время выполнения (HH:MM[:SS]); не передано — время не указано (факт без времени). Момент не позднее текущего.
+	PerformedTime *string `json:"performed_time"`
+}
+
+// CompleteVaccinationResponse defines model for CompleteVaccinationResponse.
+type CompleteVaccinationResponse struct {
+	// FactEventId Id созданного факта выполнения.
+	FactEventId openapi_types.UUID `json:"fact_event_id"`
 }
 
 // ConsentAcceptance defines model for ConsentAcceptance.
@@ -593,6 +625,45 @@ type ConsentDocumentTextLanguage string
 
 // ConsentDocumentType Документ, принятие которого запрашивается: условия использования или согласие на обработку персональных данных.
 type ConsentDocumentType string
+
+// CreateVaccinationBulkRequest defines model for CreateVaccinationBulkRequest.
+type CreateVaccinationBulkRequest struct {
+	// AddReminderOnNext Если true и передан next_date — сервер дополнительно создаёт напоминание на дату next_date (настройки с source=vaccination и одним напоминанием; время — next_reminder_time, по умолчанию 09:00). Момент напоминания обязан быть строго в будущем — иначе 400.
+	AddReminderOnNext *bool              `json:"add_reminder_on_next,omitempty"`
+	AdministeredDate  openapi_types.Date `json:"administered_date"`
+
+	// AdministeredTime Время суток введения (HH:MM[:SS]); если не передано — время не указано (administered_time остаётся пустым, факт создаётся без времени). Момент факта не может быть позднее текущего, без времени — дата не позднее текущей даты в поясе tz; иначе 400. Трактуется как местное время часового пояса из обязательного query-параметра tz.
+	AdministeredTime *string `json:"administered_time"`
+
+	// BatchExpiresOn Срок годности серии.
+	BatchExpiresOn *openapi_types.Date `json:"batch_expires_on"`
+
+	// BatchNumber Серия вакцины.
+	BatchNumber *string `json:"batch_number"`
+
+	// Clinic Клиника.
+	Clinic *string `json:"clinic"`
+
+	// ExtraReminders Дополнительные напоминания вакцинации (до 5); каждое создаётся отдельными разовыми настройками напоминания с source=vaccination_extra независимо от add_reminder_on_next. Допускается только при заданном next_date — иначе 400. Моменты не совпадают между собой и с напоминанием на next_date; дата каждого не позже next_date.
+	ExtraReminders *[]VaccinationExtraReminderRequest `json:"extra_reminders,omitempty"`
+
+	// Manufacturer Производитель вакцины.
+	Manufacturer *string             `json:"manufacturer"`
+	Name         string              `json:"name"`
+	NextDate     *openapi_types.Date `json:"next_date"`
+
+	// NextReminderRepeat Повтор напоминания на следующую вакцинацию, пока оно не закрыто (до 14 повторов): none — без повтора, daily — каждый день, every_2_days — через день, every_3_days — раз в три дня. Повторы приходят как дополнительные локальные уведомления (GET /reminders/upcoming, repeat_index > 0) и в календаре не показываются.
+	NextReminderRepeat *VaccinationReminderRepeatEnum `json:"next_reminder_repeat,omitempty"`
+
+	// NextReminderTime Время суток напоминания на next_date (HH:MM[:SS]); если не передано — 09:00. Игнорируется, если напоминание не создаётся. Трактуется как местное время часового пояса tz.
+	NextReminderTime *string `json:"next_reminder_time"`
+
+	// PetIds Питомцы, для каждого из которых создаётся независимая вакцинация (от 1 до 10 различных). Нужна роль owner/full у каждого.
+	PetIds []openapi_types.UUID `json:"pet_ids"`
+
+	// Veterinarian Врач.
+	Veterinarian *string `json:"veterinarian"`
+}
 
 // DetachReminderRequest Ровно одно из event и plan: оба или ни одного — 400. Для plan обязателен query-параметр tz.
 type DetachReminderRequest struct {
@@ -822,8 +893,8 @@ type EventValue struct {
 	// Unit Единица измерения кормления (value.unit при type=feeding). piece — счётные корма (кормовые грызуны, насекомые, мальки).
 	Unit *EventFeedingUnitEnum `json:"unit,omitempty"`
 
-	// VaccinationAt Момент вакцинации (type=vaccination, опционально): задан у дополнительных напоминаний вакцинации, поддерживается сервером при изменении даты следующей вакцинации; у фактов и напоминания на следующую вакцинацию отсутствует. Клиентом не задаётся.
-	VaccinationAt *time.Time `json:"vaccination_at,omitempty"`
+	// VaccinationDate Дата следующей вакцинации (type=vaccination, опционально): задана у дополнительных напоминаний вакцинации, поддерживается сервером при изменении next_date; у фактов и напоминания на следующую вакцинацию отсутствует. Клиентом не задаётся.
+	VaccinationDate *openapi_types.Date `json:"vaccination_date,omitempty"`
 }
 
 // EventVomitStatusEnum Характер рвоты (value.status при type=vomit). once — однократная; repeated — повторная; bloody — с кровью; foam — с пеной; food_residue — с остатками пищи.
@@ -1068,9 +1139,12 @@ type GetEventResponse struct {
 	Date   time.Time    `json:"date"`
 
 	// FilesCount Количество прикреплённых файлов события (0, если файлов нет).
-	FilesCount int                `json:"files_count"`
-	Id         openapi_types.UUID `json:"id"`
-	Notes      *string            `json:"notes,omitempty"`
+	FilesCount int `json:"files_count"`
+
+	// HasTime false — событие без времени: date содержит календарную дату как YYYY-MM-DDT00:00:00Z, время не показывается, календарный день не зависит от часового пояса.
+	HasTime *bool              `json:"has_time,omitempty"`
+	Id      openapi_types.UUID `json:"id"`
+	Notes   *string            `json:"notes,omitempty"`
 
 	// Pets Видимые (не мягко удалённые) питомцы записи, от 1 до 10; запись одна на всех питомцев (см. «Общие требования: Несколько питомцев в событии и напоминании»).
 	Pets []EventPetRef `json:"pets"`
@@ -1446,31 +1520,58 @@ type GetVaccinationDetailResponse struct {
 	// AdministeredEventId id факта, связанного с этой прививкой на дату введения; null, если факт не создавался.
 	AdministeredEventId *openapi_types.UUID `json:"administered_event_id"`
 
-	// AdministeredTime Время суток введения (HH:MM), местное время часового пояса запроса создания/редактирования. Хранится в вакцинации; по умолчанию 00:00.
-	AdministeredTime string `json:"administered_time"`
+	// AdministeredTime Время суток введения (HH:MM), местное время часового пояса запроса создания/редактирования. null/отсутствует — время не указано (факт в календаре без времени).
+	AdministeredTime *string `json:"administered_time"`
 
 	// Author Автор записи; null, если питомцем пользуется один человек.
 	Author *EventAuthor `json:"author"`
 
-	// CompletedAt Момент завершения вакцинации — отметка «выполнено» напоминания на следующую вакцинацию. У завершённой вакцинации next_date отсутствует, дополнительные напоминания удалены. null, если вакцинация не завершена.
+	// BatchExpiresOn Срок годности серии.
+	BatchExpiresOn *openapi_types.Date `json:"batch_expires_on"`
+
+	// BatchNumber Серия вакцины.
+	BatchNumber *string `json:"batch_number"`
+
+	// Clinic Клиника.
+	Clinic *string `json:"clinic"`
+
+	// CompletedAt Момент завершения вакцинации (системное время): отметка «выполнено» напоминания на следующую вакцинацию, отметка в Ветпаспорте (POST /vaccinations/{id}/complete) либо связывание с новой вакцинацией. У завершённой вакцинации next_date отсутствует, дополнительные напоминания удалены. null, если вакцинация не завершена.
 	CompletedAt *time.Time `json:"completed_at"`
+
+	// CompletedOn Дата фактического выполнения следующей дозы; задана тогда и только тогда, когда задан completed_at.
+	CompletedOn *openapi_types.Date `json:"completed_on"`
 
 	// ExtraReminders Дополнительные напоминания вакцинации (до 5), по возрастанию момента. Пустой массив, если их нет.
 	ExtraReminders *[]VaccinationExtraReminderResponse `json:"extra_reminders,omitempty"`
 	Files          []EventFile                         `json:"files"`
 
 	// FilesCount Количество прикреплённых файлов прививки (0, если файлов нет).
-	FilesCount int                 `json:"files_count"`
-	Id         openapi_types.UUID  `json:"id"`
-	Name       string              `json:"name"`
-	NextDate   *openapi_types.Date `json:"next_date"`
+	FilesCount int `json:"files_count"`
+
+	// HasSuccessor true, если существует неудалённая вакцинация, у которой previous_vaccination_id равен id этой записи.
+	HasSuccessor bool               `json:"has_successor"`
+	Id           openapi_types.UUID `json:"id"`
+
+	// Manufacturer Производитель вакцины.
+	Manufacturer *string             `json:"manufacturer"`
+	Name         string              `json:"name"`
+	NextDate     *openapi_types.Date `json:"next_date"`
 
 	// NextPlanId id настроек напоминания на дату следующей прививки; null, если напоминание не создавалось либо его настроек уже нет (напоминание удалено или отмечено в календаре).
 	NextPlanId *openapi_types.UUID `json:"next_plan_id"`
 
-	// NextTime Время суток следующей вакцинации (HH:MM). Задано, только когда задан next_date; null иначе.
-	NextTime *string            `json:"next_time"`
-	PetId    openapi_types.UUID `json:"pet_id"`
+	// NextReminderRepeat Повтор напоминания на следующую вакцинацию, пока оно не закрыто (до 14 повторов): none — без повтора, daily — каждый день, every_2_days — через день, every_3_days — раз в три дня. Повторы приходят как дополнительные локальные уведомления (GET /reminders/upcoming, repeat_index > 0) и в календаре не показываются.
+	NextReminderRepeat *VaccinationReminderRepeatEnum `json:"next_reminder_repeat,omitempty"`
+
+	// NextReminderTime Время суток напоминания на следующую вакцинацию (HH:MM); задано, только когда задан next_plan_id.
+	NextReminderTime *string            `json:"next_reminder_time"`
+	PetId            openapi_types.UUID `json:"pet_id"`
+
+	// PreviousVaccinationId Вакцинация этого же питомца, продолжением которой является эта; null, если связи нет либо предыдущая мягко удалена.
+	PreviousVaccinationId *openapi_types.UUID `json:"previous_vaccination_id"`
+
+	// Veterinarian Врач.
+	Veterinarian *string `json:"veterinarian"`
 }
 
 // GetVaccinationIdResponseRequest defines model for GetVaccinationIdResponseRequest.
@@ -1485,23 +1586,44 @@ type GetVaccinationIdResponseRequest struct {
 
 // GetVaccinationRequest defines model for GetVaccinationRequest.
 type GetVaccinationRequest struct {
-	// AddReminderOnNext Если true и передан next_date — сервер дополнительно создаёт напоминание на дату next_date (настройки с source=vaccination и одним напоминанием). Момент напоминания обязан быть строго в будущем — иначе 400.
+	// AddReminderOnNext Если true и передан next_date — сервер дополнительно создаёт напоминание на дату next_date (настройки с source=vaccination и одним напоминанием; время — next_reminder_time, по умолчанию 09:00). Момент напоминания обязан быть строго в будущем — иначе 400.
 	AddReminderOnNext *bool              `json:"add_reminder_on_next,omitempty"`
 	AdministeredDate  openapi_types.Date `json:"administered_date"`
 
-	// AdministeredTime Время суток введения (administered_date); если не передано — 00:00. Сохраняется в вакцинации и задаёт время факта на дату введения. Момент факта не может быть позднее текущего — иначе 400. Трактуется как местное время часового пояса из обязательного query-параметра tz.
+	// AdministeredTime Время суток введения (HH:MM[:SS]); если не передано — время не указано (administered_time остаётся пустым, факт создаётся без времени). Момент факта не может быть позднее текущего, без времени — дата не позднее текущей даты в поясе tz; иначе 400. Трактуется как местное время часового пояса из обязательного query-параметра tz.
 	AdministeredTime *string `json:"administered_time"`
 
-	// ExtraReminders Дополнительные напоминания вакцинации (до 5); каждое создаётся отдельными разовыми настройками напоминания с source=vaccination_extra независимо от add_reminder_on_next. Допускается только при заданном next_date — иначе 400. Моменты не совпадают между собой и с напоминанием на next_date.
-	ExtraReminders *[]VaccinationExtraReminderRequest `json:"extra_reminders,omitempty"`
-	Name           string                             `json:"name"`
-	NextDate       *openapi_types.Date                `json:"next_date"`
+	// BatchExpiresOn Срок годности серии.
+	BatchExpiresOn *openapi_types.Date `json:"batch_expires_on"`
 
-	// NextTime Время суток следующей вакцинации и напоминания на next_date; если не передано — 00:00. Сохраняется в вакцинации (только вместе с next_date; без next_date игнорируется). Трактуется как местное время часового пояса из обязательного query-параметра tz.
-	NextTime *string `json:"next_time"`
+	// BatchNumber Серия вакцины.
+	BatchNumber *string `json:"batch_number"`
+
+	// Clinic Клиника.
+	Clinic *string `json:"clinic"`
+
+	// ExtraReminders Дополнительные напоминания вакцинации (до 5); каждое создаётся отдельными разовыми настройками напоминания с source=vaccination_extra независимо от add_reminder_on_next. Допускается только при заданном next_date — иначе 400. Моменты не совпадают между собой и с напоминанием на next_date; дата каждого не позже next_date.
+	ExtraReminders *[]VaccinationExtraReminderRequest `json:"extra_reminders,omitempty"`
+
+	// Manufacturer Производитель вакцины.
+	Manufacturer *string             `json:"manufacturer"`
+	Name         string              `json:"name"`
+	NextDate     *openapi_types.Date `json:"next_date"`
+
+	// NextReminderRepeat Повтор напоминания на следующую вакцинацию, пока оно не закрыто (до 14 повторов): none — без повтора, daily — каждый день, every_2_days — через день, every_3_days — раз в три дня. Повторы приходят как дополнительные локальные уведомления (GET /reminders/upcoming, repeat_index > 0) и в календаре не показываются.
+	NextReminderRepeat *VaccinationReminderRepeatEnum `json:"next_reminder_repeat,omitempty"`
+
+	// NextReminderTime Время суток напоминания на next_date (HH:MM[:SS]); если не передано — 09:00. Игнорируется, если напоминание не создаётся. Трактуется как местное время часового пояса tz.
+	NextReminderTime *string `json:"next_reminder_time"`
+
+	// PreviousVaccinationId Связанная вакцина — предыдущая вакцинация этого же питомца. Если она не завершена, она завершается (удаляются её напоминания, очищается next_date). 404 — не найдена; 400 — другой питомец; 409 — у неё уже есть продолжение.
+	PreviousVaccinationId *openapi_types.UUID `json:"previous_vaccination_id"`
 
 	// SkipAdministeredEvent true — факт на дату введения не создаётся, administered_event_id остаётся пустым. Используется, когда вакцинация вносится после отметки «выполнено» напоминания на предыдущую вакцинацию, чей факт уже есть в календаре.
 	SkipAdministeredEvent *bool `json:"skip_administered_event,omitempty"`
+
+	// Veterinarian Врач.
+	Veterinarian *string `json:"veterinarian"`
 }
 
 // GetVaccinationResponse defines model for GetVaccinationResponse.
@@ -1511,30 +1633,57 @@ type GetVaccinationResponse struct {
 	// AdministeredEventId id факта, связанного с этой прививкой на дату введения; null, если факт не создавался.
 	AdministeredEventId *openapi_types.UUID `json:"administered_event_id"`
 
-	// AdministeredTime Время суток введения (HH:MM), местное время часового пояса запроса создания/редактирования. Хранится в вакцинации; по умолчанию 00:00.
-	AdministeredTime string `json:"administered_time"`
+	// AdministeredTime Время суток введения (HH:MM), местное время часового пояса запроса создания/редактирования. null/отсутствует — время не указано (факт в календаре без времени).
+	AdministeredTime *string `json:"administered_time"`
 
 	// Author Автор записи; null, если питомцем пользуется один человек.
 	Author *EventAuthor `json:"author"`
 
-	// CompletedAt Момент завершения вакцинации — отметка «выполнено» напоминания на следующую вакцинацию. У завершённой вакцинации next_date отсутствует, дополнительные напоминания удалены. null, если вакцинация не завершена.
+	// BatchExpiresOn Срок годности серии.
+	BatchExpiresOn *openapi_types.Date `json:"batch_expires_on"`
+
+	// BatchNumber Серия вакцины.
+	BatchNumber *string `json:"batch_number"`
+
+	// Clinic Клиника.
+	Clinic *string `json:"clinic"`
+
+	// CompletedAt Момент завершения вакцинации (системное время): отметка «выполнено» напоминания на следующую вакцинацию, отметка в Ветпаспорте (POST /vaccinations/{id}/complete) либо связывание с новой вакцинацией. У завершённой вакцинации next_date отсутствует, дополнительные напоминания удалены. null, если вакцинация не завершена.
 	CompletedAt *time.Time `json:"completed_at"`
+
+	// CompletedOn Дата фактического выполнения следующей дозы; задана тогда и только тогда, когда задан completed_at.
+	CompletedOn *openapi_types.Date `json:"completed_on"`
 
 	// ExtraReminders Дополнительные напоминания вакцинации (до 5), по возрастанию момента. Пустой массив, если их нет.
 	ExtraReminders *[]VaccinationExtraReminderResponse `json:"extra_reminders,omitempty"`
 
 	// FilesCount Количество прикреплённых файлов прививки (0, если файлов нет).
-	FilesCount int                 `json:"files_count"`
-	Id         openapi_types.UUID  `json:"id"`
-	Name       string              `json:"name"`
-	NextDate   *openapi_types.Date `json:"next_date"`
+	FilesCount int `json:"files_count"`
+
+	// HasSuccessor true, если существует неудалённая вакцинация, у которой previous_vaccination_id равен id этой записи.
+	HasSuccessor bool               `json:"has_successor"`
+	Id           openapi_types.UUID `json:"id"`
+
+	// Manufacturer Производитель вакцины.
+	Manufacturer *string             `json:"manufacturer"`
+	Name         string              `json:"name"`
+	NextDate     *openapi_types.Date `json:"next_date"`
 
 	// NextPlanId id настроек напоминания на дату следующей прививки; null, если напоминание не создавалось либо его настроек уже нет (напоминание удалено или отмечено в календаре).
 	NextPlanId *openapi_types.UUID `json:"next_plan_id"`
 
-	// NextTime Время суток следующей вакцинации (HH:MM). Задано, только когда задан next_date; null иначе.
-	NextTime *string            `json:"next_time"`
-	PetId    openapi_types.UUID `json:"pet_id"`
+	// NextReminderRepeat Повтор напоминания на следующую вакцинацию, пока оно не закрыто (до 14 повторов): none — без повтора, daily — каждый день, every_2_days — через день, every_3_days — раз в три дня. Повторы приходят как дополнительные локальные уведомления (GET /reminders/upcoming, repeat_index > 0) и в календаре не показываются.
+	NextReminderRepeat *VaccinationReminderRepeatEnum `json:"next_reminder_repeat,omitempty"`
+
+	// NextReminderTime Время суток напоминания на следующую вакцинацию (HH:MM); задано, только когда задан next_plan_id.
+	NextReminderTime *string            `json:"next_reminder_time"`
+	PetId            openapi_types.UUID `json:"pet_id"`
+
+	// PreviousVaccinationId Вакцинация этого же питомца, продолжением которой является эта; null, если связи нет либо предыдущая мягко удалена.
+	PreviousVaccinationId *openapi_types.UUID `json:"previous_vaccination_id"`
+
+	// Veterinarian Врач.
+	Veterinarian *string `json:"veterinarian"`
 }
 
 // GetVetVisitDetailResponse defines model for GetVetVisitDetailResponse.
@@ -1619,6 +1768,9 @@ type ImportDisease struct {
 type ImportLocalDataEvent struct {
 	// Date Событие в импорте — факт: дата не позже текущего момента UTC плюс допуск 5 минут, как в POST /events.
 	Date time.Time `json:"date"`
+
+	// HasTime false — событие без времени (date обязана быть календарной датой YYYY-MM-DDT00:00:00Z). Для POST /events поле не принимается.
+	HasTime *bool `json:"has_time,omitempty"`
 
 	// LocalId Клиентский UUID события в локальном хранилище устройства; используется только как временный ключ ссылки внутри этого запроса и как ключ соответствия в ответе, не сохраняется на сервере.
 	LocalId string  `json:"local_id"`
@@ -1809,6 +1961,9 @@ type ImportReminderPlan struct {
 	// Reminders Незавершённые локальные напоминания. Переносятся как есть, расписание не пересчитывается, потолок 60 и правило «момент в будущем» не применяются. Закрытые напоминания не переносятся.
 	Reminders []ImportReminder `json:"reminders"`
 
+	// RepeatIntervalDays Повтор напоминания (1, 2 или 3 дня); допускается только у настроек, на которые ссылается next_reminder_plan_local_id вакцинации.
+	RepeatIntervalDays *int `json:"repeat_interval_days"`
+
 	// StartDate Дата начала расписания; при frequency_type=once — дата напоминания.
 	StartDate openapi_types.Date `json:"start_date"`
 
@@ -1858,28 +2013,46 @@ type ImportVaccination struct {
 	// AdministeredEventLocalId local_id связанного local-события (факта) из events[] этого же запроса, если оно уже было создано на устройстве; после импорта сервер свяжет его с полем administered_event_id прививки.
 	AdministeredEventLocalId *string `json:"administered_event_local_id"`
 
-	// AdministeredTime Время суток введения (HH:MM); если не передано — 00:00.
+	// AdministeredTime Время суток введения (HH:MM); если не передано — время введения не указано.
 	AdministeredTime *string `json:"administered_time"`
+
+	// BatchExpiresOn Срок годности серии.
+	BatchExpiresOn *openapi_types.Date `json:"batch_expires_on"`
+
+	// BatchNumber Серия вакцины.
+	BatchNumber *string `json:"batch_number"`
+
+	// Clinic Клиника.
+	Clinic *string `json:"clinic"`
 
 	// CompletedAt Момент завершения вакцинации; не допускается вместе с next_date.
 	CompletedAt *time.Time `json:"completed_at"`
+
+	// CompletedOn Дата фактического выполнения; передаётся вместе с completed_at и только с ним.
+	CompletedOn *openapi_types.Date `json:"completed_on"`
 
 	// ExtraReminderPlanLocalIds local_id настроек дополнительных напоминаний из reminder_plans[] этого же запроса (до 5, различные, не включая next_reminder_plan_local_id); допускается только при заданной next_date. После импорта сервер запишет настройкам source=vaccination_extra и source_id вакцинации.
 	ExtraReminderPlanLocalIds *[]string `json:"extra_reminder_plan_local_ids"`
 
 	// LocalId Клиентский UUID прививки в локальном хранилище устройства; используется только как временный ключ ссылки внутри этого запроса и как ключ соответствия в ответе, не сохраняется на сервере.
-	LocalId  string              `json:"local_id"`
-	Name     string              `json:"name"`
-	NextDate *openapi_types.Date `json:"next_date"`
+	LocalId string `json:"local_id"`
+
+	// Manufacturer Производитель вакцины.
+	Manufacturer *string             `json:"manufacturer"`
+	Name         string              `json:"name"`
+	NextDate     *openapi_types.Date `json:"next_date"`
 
 	// NextReminderPlanLocalId local_id настроек напоминания из reminder_plans[] этого же запроса; после импорта сервер свяжет их с полем next_plan_id прививки и запишет настройкам source=vaccination.
 	NextReminderPlanLocalId *string `json:"next_reminder_plan_local_id"`
 
-	// NextTime Время суток следующей вакцинации (HH:MM); допускается только при заданной next_date.
-	NextTime *string `json:"next_time"`
-
 	// PetLocalId Должен совпадать с одним из pets[].local_id этого же запроса.
 	PetLocalId string `json:"pet_local_id"`
+
+	// PreviousVaccinationLocalId local_id другой вакцинации того же питомца из vaccinations[] этого же запроса (не на себя, без циклов, не более одного продолжения на вакцинацию).
+	PreviousVaccinationLocalId *string `json:"previous_vaccination_local_id"`
+
+	// Veterinarian Врач.
+	Veterinarian *string `json:"veterinarian"`
 }
 
 // ImportVetVisit defines model for ImportVetVisit.
@@ -2446,7 +2619,10 @@ type UpcomingReminderItem struct {
 	Pets     []EventPetRef      `json:"pets"`
 	PlanId   openapi_types.UUID `json:"plan_id"`
 	RemindAt time.Time          `json:"remind_at"`
-	Type     GetEventEnum       `json:"type"`
+
+	// RepeatIndex 0 — само напоминание; 1…14 — его повтор (id и plan_id те же, remind_at — момент повтора). Повторы существуют, пока напоминание на следующую вакцинацию с повтором не закрыто.
+	RepeatIndex int          `json:"repeat_index"`
+	Type        GetEventEnum `json:"type"`
 
 	// Value Типизированное значение события. Состав полей определяется полем type события (размеченное объединение, дискриминатор — type; см. требование «Модель значения события и реестр метрик»). На уровне схемы перечислены все возможные поля; обязательность, диапазоны и допустимость поля для конкретного type проверяются сервером по единому реестру метрик. Поле, не описанное формой value для данного type, даёт 400, а не игнорируется молча.
 	//
@@ -2661,22 +2837,46 @@ type UpdateReminderPlanResponse struct {
 
 // UpdateVaccinationRequest defines model for UpdateVaccinationRequest.
 type UpdateVaccinationRequest struct {
-	// AddReminderOnNext true — обновить существующее напоминание на next_date (при изменении next_date/next_time настройки переносятся на новый момент) либо создать его, если настроек нет/они удалены (без next_date напоминание не создаётся); false — жёстко удалить настройки напоминания. Новый момент обязан быть строго в будущем — иначе 400.
+	// AddReminderOnNext true — обновить существующее напоминание на next_date (при изменении next_date/next_reminder_time настройки переносятся на новый момент) либо создать его, если настроек нет/они удалены (без next_date напоминание не создаётся); false — жёстко удалить настройки напоминания. Новый момент обязан быть строго в будущем — иначе 400.
 	AddReminderOnNext *bool               `json:"add_reminder_on_next,omitempty"`
 	AdministeredDate  *openapi_types.Date `json:"administered_date,omitempty"`
 
-	// AdministeredTime Время суток введения. Если не передано — сохраняется прежнее значение (и прежнее время факта). Переданное значение обновляет administered_time вакцинации и время факта. Момент факта не может быть позднее текущего — иначе 400. Трактуется как местное время часового пояса из обязательного query-параметра tz.
+	// AdministeredTime Время суток введения. Не передано — сохраняется прежнее значение. null — время не указано (факт без времени). Переданное значение обновляет administered_time вакцинации и время факта. Трактуется как местное время часового пояса tz.
 	AdministeredTime *string `json:"administered_time"`
 
-	// ExtraReminders Если передан — полный итоговый набор дополнительных напоминаний: элемент с plan_id обновляется на месте, без plan_id — создаётся, отсутствующие в списке существующие — жёстко удаляются; пустой массив удаляет все. Если не передан — не меняются. Допускается только при заданной итоговой next_date — иначе 400. Моменты не позже next_date+next_time.
-	ExtraReminders *[]VaccinationExtraReminderRequest `json:"extra_reminders,omitempty"`
-	Name           *string                            `json:"name,omitempty"`
+	// BatchExpiresOn Срок годности серии.
+	BatchExpiresOn *openapi_types.Date `json:"batch_expires_on"`
 
-	// NextDate null (или пустая строка) очищает дату следующей вакцинации и next_time, жёстко удаляет настройки напоминания на неё и все дополнительные напоминания (непустой extra_reminders вместе с null — 400). Если вакцинация была завершена (completed_at), заданная next_date снова делает её активной (completed_at очищается).
+	// BatchNumber Серия вакцины.
+	BatchNumber *string `json:"batch_number"`
+
+	// Clinic Клиника.
+	Clinic *string `json:"clinic"`
+
+	// ExtraReminders Если передан — полный итоговый набор дополнительных напоминаний: элемент с plan_id обновляется на месте, без plan_id — создаётся, отсутствующие в списке существующие — жёстко удаляются; пустой массив удаляет все. Если не передан — не меняются. Допускается только при заданной итоговой next_date — иначе 400. Дата каждого не позже next_date.
+	ExtraReminders *[]VaccinationExtraReminderRequest `json:"extra_reminders,omitempty"`
+
+	// Manufacturer Производитель вакцины.
+	Manufacturer *string `json:"manufacturer"`
+	Name         *string `json:"name,omitempty"`
+
+	// NextDate null (или пустая строка) очищает дату следующей вакцинации, жёстко удаляет настройки напоминания на неё и все дополнительные напоминания (непустой extra_reminders вместе с null — 400). Если вакцинация была завершена (completed_at), заданная next_date снова делает её активной (completed_at и completed_on очищаются).
 	NextDate *openapi_types.Date `json:"next_date"`
 
-	// NextTime Время суток следующей вакцинации и напоминания на next_date. Если не передано — сохраняется прежнее время (при переданной только next_date). Обновляет сохранённое next_time и переносит существующее напоминание на следующую дату. Трактуется как местное время часового пояса из обязательного query-параметра tz.
-	NextTime *string `json:"next_time"`
+	// NextReminderRepeat Повтор напоминания на следующую вакцинацию, пока оно не закрыто (до 14 повторов): none — без повтора, daily — каждый день, every_2_days — через день, every_3_days — раз в три дня. Повторы приходят как дополнительные локальные уведомления (GET /reminders/upcoming, repeat_index > 0) и в календаре не показываются.
+	NextReminderRepeat *VaccinationReminderRepeatEnum `json:"next_reminder_repeat,omitempty"`
+
+	// NextReminderTime Время суток напоминания на next_date. Обновляет время существующего напоминания (переносит его) либо задаёт время создаваемого. Если не передано при переданной только next_date — время сохраняется.
+	NextReminderTime *string `json:"next_reminder_time"`
+
+	// PreviousVaccinationId Задаёт или меняет связанную вакцину (правила — как при создании; цикл — 400); null снимает связь без последствий для ранее завершённой предыдущей вакцинации.
+	PreviousVaccinationId *openapi_types.UUID `json:"previous_vaccination_id"`
+
+	// ShiftExtraReminders Допустимо только вместе со сменой next_date на другое непустое значение и без extra_reminders — иначе 400. true — каждое дополнительное напоминание переносится на столько же календарных дней, на сколько сдвинулась next_date; напоминание, чей новый момент не строго в будущем, удаляется. false — дополнительные напоминания не меняются (используется для «Отложить»).
+	ShiftExtraReminders *bool `json:"shift_extra_reminders,omitempty"`
+
+	// Veterinarian Врач.
+	Veterinarian *string `json:"veterinarian"`
 }
 
 // UpdateVaccinationResponse defines model for UpdateVaccinationResponse.
@@ -2693,6 +2893,20 @@ type UpdateVetVisitRequest struct {
 	VisitDate *openapi_types.Date `json:"visit_date,omitempty"`
 }
 
+// VaccinationBulkItemResponse defines model for VaccinationBulkItemResponse.
+type VaccinationBulkItemResponse struct {
+	AdministeredEventId *openapi_types.UUID `json:"administered_event_id"`
+	Id                  openapi_types.UUID  `json:"id"`
+	NextPlanId          *openapi_types.UUID `json:"next_plan_id"`
+	PetId               openapi_types.UUID  `json:"pet_id"`
+}
+
+// VaccinationBulkResponse defines model for VaccinationBulkResponse.
+type VaccinationBulkResponse struct {
+	// Items Созданные записи в порядке pet_ids. При повторе с тем же Idempotency-Key в элементах только pet_id и id.
+	Items []VaccinationBulkItemResponse `json:"items"`
+}
+
 // VaccinationExtraReminderRequest defines model for VaccinationExtraReminderRequest.
 type VaccinationExtraReminderRequest struct {
 	Date openapi_types.Date `json:"date"`
@@ -2700,7 +2914,7 @@ type VaccinationExtraReminderRequest struct {
 	// PlanId id существующего дополнительного напоминания этой вакцинации (при обновлении): элемент с plan_id обновляется на месте, без plan_id — создаётся новое. Не может совпадать с next_plan_id и не принадлежать другой вакцинации — иначе 400.
 	PlanId *openapi_types.UUID `json:"plan_id"`
 
-	// Time Время суток напоминания (HH:MM[:SS]). Момент date+time (местное время часового пояса tz) обязан быть строго в будущем (для создаваемых и изменяемых элементов), не позже момента следующей вакцинации (next_date+next_time) и отличаться от моментов других напоминаний вакцинации — иначе 400.
+	// Time Время суток напоминания (HH:MM[:SS]). Момент date+time (местное время часового пояса tz) обязан быть строго в будущем (для создаваемых и изменяемых элементов), дата не позже next_date и момент отличается от моментов других напоминаний вакцинации — иначе 400.
 	Time string `json:"time"`
 }
 
@@ -2715,6 +2929,9 @@ type VaccinationExtraReminderResponse struct {
 	// Time Время суток напоминания (HH:MM) в часовом поясе настроек.
 	Time string `json:"time"`
 }
+
+// VaccinationReminderRepeatEnum Повтор напоминания на следующую вакцинацию, пока оно не закрыто (до 14 повторов): none — без повтора, daily — каждый день, every_2_days — через день, every_3_days — раз в три дня. Повторы приходят как дополнительные локальные уведомления (GET /reminders/upcoming, repeat_index > 0) и в календаре не показываются.
+type VaccinationReminderRepeatEnum string
 
 // WidgetPet defines model for WidgetPet.
 type WidgetPet struct {
@@ -3436,6 +3653,15 @@ type PostReminderDetachParams struct {
 	XAppVersion *AppVersion `json:"X-App-Version,omitempty"`
 }
 
+// PostVaccinationBulkParams defines parameters for PostVaccinationBulk.
+type PostVaccinationBulkParams struct {
+	// Tz Часовой пояс клиента — имя IANA (например, Europe/Moscow). Обязателен: значения по умолчанию нет. Календарные даты и время суток запроса/курса (administered_date, next_date, administered_time, next_time у прививок; start_date, end_date, times у курсов лекарств) трактуются как местное время этого пояса: связанные напоминания создаются/переносятся на соответствующий момент времени, next_dose вычисляется так же. Отсутствующий tz, неизвестное имя пояса и значение Local — 400 VALIDATION_ERROR.
+	Tz ScheduleTimeZone `form:"tz" json:"tz"`
+
+	// IdempotencyKey UUID v4, генерируется клиентом один раз при открытии формы создания; повторная отправка с тем же ключом возвращает ранее созданную запись (тот же ответ 201) вместо дубликата. Действует одинаково для POST /events, POST /pet и POST /pet/{id}/{vaccinations,diseases,vet-visits,allergies,medications}: у событий и сущностей ветпаспорта ключ уникален на пару (pet_id, Idempotency-Key), у питомца — на пару (пользователь, Idempotency-Key). Невалидный UUID v4 — 400 VALIDATION_ERROR.
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+}
+
 // DeleteVaccinationParams defines parameters for DeleteVaccination.
 type DeleteVaccinationParams struct {
 	// XAppVersion Версия мобильного приложения в формате MAJOR.MINOR.PATCH; приложение отправляет её в каждом запросе. Используется только для диагностики (лог, тег Sentry): отсутствие или некорректное значение не приводят к ошибке и не меняют ответ.
@@ -3450,6 +3676,15 @@ type GetVaccinationParams struct {
 
 // PatchVaccinationParams defines parameters for PatchVaccination.
 type PatchVaccinationParams struct {
+	// Tz Часовой пояс клиента — имя IANA (например, Europe/Moscow). Обязателен: значения по умолчанию нет. Календарные даты и время суток запроса/курса (administered_date, next_date, administered_time, next_time у прививок; start_date, end_date, times у курсов лекарств) трактуются как местное время этого пояса: связанные напоминания создаются/переносятся на соответствующий момент времени, next_dose вычисляется так же. Отсутствующий tz, неизвестное имя пояса и значение Local — 400 VALIDATION_ERROR.
+	Tz ScheduleTimeZone `form:"tz" json:"tz"`
+
+	// XAppVersion Версия мобильного приложения в формате MAJOR.MINOR.PATCH; приложение отправляет её в каждом запросе. Используется только для диагностики (лог, тег Sentry): отсутствие или некорректное значение не приводят к ошибке и не меняют ответ.
+	XAppVersion *AppVersion `json:"X-App-Version,omitempty"`
+}
+
+// PostVaccinationCompleteParams defines parameters for PostVaccinationComplete.
+type PostVaccinationCompleteParams struct {
 	// Tz Часовой пояс клиента — имя IANA (например, Europe/Moscow). Обязателен: значения по умолчанию нет. Календарные даты и время суток запроса/курса (administered_date, next_date, administered_time, next_time у прививок; start_date, end_date, times у курсов лекарств) трактуются как местное время этого пояса: связанные напоминания создаются/переносятся на соответствующий момент времени, next_dose вычисляется так же. Отсутствующий tz, неизвестное имя пояса и значение Local — 400 VALIDATION_ERROR.
 	Tz ScheduleTimeZone `form:"tz" json:"tz"`
 
@@ -3583,8 +3818,14 @@ type PostReminderCompleteJSONRequestBody = CompleteReminderRequest
 // PostReminderDetachJSONRequestBody defines body for PostReminderDetach for application/json ContentType.
 type PostReminderDetachJSONRequestBody = DetachReminderRequest
 
+// PostVaccinationBulkJSONRequestBody defines body for PostVaccinationBulk for application/json ContentType.
+type PostVaccinationBulkJSONRequestBody = CreateVaccinationBulkRequest
+
 // PatchVaccinationJSONRequestBody defines body for PatchVaccination for application/json ContentType.
 type PatchVaccinationJSONRequestBody = UpdateVaccinationRequest
+
+// PostVaccinationCompleteJSONRequestBody defines body for PostVaccinationComplete for application/json ContentType.
+type PostVaccinationCompleteJSONRequestBody = CompleteVaccinationRequest
 
 // PatchVetVisitJSONRequestBody defines body for PatchVetVisit for application/json ContentType.
 type PatchVetVisitJSONRequestBody = UpdateVetVisitRequest

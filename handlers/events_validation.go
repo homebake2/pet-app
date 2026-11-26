@@ -162,3 +162,55 @@ func isValidUUIDv4(value string) bool {
 	}
 	return id.Version() == 4
 }
+
+// isCalendarDate сообщает, что момент — календарная дата как полночь UTC
+// (YYYY-MM-DDT00:00:00Z): так хранится дата события без времени.
+func isCalendarDate(t time.Time) bool {
+	u := t.UTC()
+	return t.Equal(time.Date(u.Year(), u.Month(), u.Day(), 0, 0, 0, 0, time.UTC))
+}
+
+// validateFactCalendarDate проверяет дату события без времени там, где пояс
+// пользователя неизвестен (PATCH /events/{id}, импорт): это календарная дата
+// YYYY-MM-DDT00:00:00Z не позднее завтрашней по UTC (допуск на пояса
+// восточнее UTC). Возвращает пустую строку, если дата допустима.
+func validateFactCalendarDate(date time.Time) string {
+	if !isCalendarDate(date) {
+		return "Дата события без времени должна быть календарной датой в формате YYYY-MM-DDT00:00:00Z"
+	}
+	now := time.Now().UTC()
+	tomorrow := time.Date(now.Year(), now.Month(), now.Day()+1, 0, 0, 0, 0, time.UTC)
+	if date.UTC().After(tomorrow) {
+		return "Дата события не может быть в будущем: запланированные события создаются как напоминания"
+	}
+	return ""
+}
+
+// utcDaysBounds возвращает полночь UTC первого дня диапазона [fromDate,
+// toDate] и полночь UTC дня, следующего за последним: границы для событий
+// без времени, чья календарная дата не зависит от пояса клиента.
+func utcDaysBounds(fromDate, toDate time.Time) (fromDay, toDayEnd time.Time) {
+	fromDay = time.Date(fromDate.Year(), fromDate.Month(), fromDate.Day(), 0, 0, 0, 0, time.UTC)
+	toDayEnd = time.Date(toDate.Year(), toDate.Month(), toDate.Day()+1, 0, 0, 0, 0, time.UTC)
+	return fromDay, toDayEnd
+}
+
+// eventDayKey — календарный день события (YYYY-MM-DD): у события без
+// времени — его собственная дата, у события со временем — день его момента
+// в поясе loc.
+func eventDayKey(event models.EventDB, loc *time.Location) string {
+	if !event.HasTime {
+		return event.Date.UTC().Format("2006-01-02")
+	}
+	return localDateKey(event.Date.UTC(), loc)
+}
+
+// hasTimeFalsePtr возвращает указатель на false для события без времени и nil
+// для события со временем (поле has_time в списках отдаётся только как false).
+func hasTimeFalsePtr(hasTime bool) *bool {
+	if hasTime {
+		return nil
+	}
+	value := false
+	return &value
+}

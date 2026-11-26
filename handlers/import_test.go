@@ -373,7 +373,7 @@ func TestImportLocalDataHandler_SuccessWithoutProfile(t *testing.T) {
 	// из аргумента вставки, чтобы сверить с отображением и ответом.
 	var insertedEventID string
 	mock.ExpectExec(`INSERT INTO event \(id, user_id`).
-		WithArgs(testUserID, captureArrayElement(&insertedEventID), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg()).
+		WithArgs(testUserID, captureArrayElement(&insertedEventID), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg()).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(`INSERT INTO event_pet`).WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
@@ -425,7 +425,7 @@ func TestImportLocalDataHandler_SuccessWithProfile(t *testing.T) {
 	// из аргумента вставки, чтобы сверить с отображением и ответом.
 	var insertedEventID string
 	mock.ExpectExec(`INSERT INTO event \(id, user_id`).
-		WithArgs(testUserID, captureArrayElement(&insertedEventID), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg()).
+		WithArgs(testUserID, captureArrayElement(&insertedEventID), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg()).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(`INSERT INTO event_pet`).WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(`INSERT INTO profile`).

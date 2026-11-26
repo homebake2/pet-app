@@ -480,7 +480,7 @@ func TestImportLocalData_VaccinationAdministeredTime(t *testing.T) {
 	require.Equalf(t, http.StatusOK, resp.status, "%s", resp.body)
 
 	var times []string
-	rows, err := database.DB.Query(`SELECT to_char(administered_time, 'HH24:MI') FROM vaccination ORDER BY administered_date`)
+	rows, err := database.DB.Query(`SELECT COALESCE(to_char(administered_time, 'HH24:MI'), '') FROM vaccination ORDER BY administered_date`)
 	require.NoError(t, err)
 	defer rows.Close()
 	for rows.Next() {
@@ -488,7 +488,7 @@ func TestImportLocalData_VaccinationAdministeredTime(t *testing.T) {
 		require.NoError(t, rows.Scan(&s))
 		times = append(times, s)
 	}
-	require.Equal(t, []string{"09:30", "00:00"}, times)
+	require.Equal(t, []string{"09:30", ""}, times)
 
 	badBody := map[string]any{
 		"pets":           []map[string]any{{"local_id": "local-dog", "name": "Рекс", "species": "dog"}},

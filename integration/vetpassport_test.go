@@ -150,7 +150,7 @@ func TestVaccination_AutoCreatesFactAndReminder(t *testing.T) {
 		"next_date":            nextDate,
 		"add_reminder_on_next": true,
 		"administered_time":    "09:30",
-		"next_time":            "09:30",
+		"next_reminder_time":   "09:30",
 	}, tokens.AccessToken)
 	require.Equalf(t, http.StatusCreated, createResp.status, "%s", createResp.body)
 	var created struct {
@@ -212,7 +212,7 @@ func TestVaccination_AdministeredTimeStoredAndUpdated(t *testing.T) {
 		return body.Items
 	}
 
-	// Не передано — полночь.
+	// Не передано — время не указано.
 	defResp := doRequest(t, http.MethodPost, "/pet/"+petID+"/vaccinations?tz=UTC", map[string]any{
 		"name":              "Distemper",
 		"administered_date": "2023-06-01",
@@ -235,7 +235,7 @@ func TestVaccination_AdministeredTimeStoredAndUpdated(t *testing.T) {
 		}
 		return out
 	}
-	require.Equal(t, map[string]string{"2023-06-01": "00:00", "2024-01-01": "09:30"}, byDate())
+	require.Equal(t, map[string]string{"2023-06-01": "", "2024-01-01": "09:30"}, byDate())
 
 	eventDates := func() []string {
 		dates := []string{}
@@ -801,13 +801,15 @@ func TestVetPassport_IdempotencyKeyDeduplicatesCreate(t *testing.T) {
 }
 
 type petEventItem struct {
-	ID    string `json:"id"`
-	Date  string `json:"date"`
-	Type  string `json:"type"`
-	Value struct {
-		Label         string `json:"label"`
-		Name          string `json:"name"`
-		VaccinationAt string `json:"vaccination_at"`
+	ID   string `json:"id"`
+	Date string `json:"date"`
+	Type string `json:"type"`
+	// HasTime отдаётся в списках только как false.
+	HasTime *bool `json:"has_time"`
+	Value   struct {
+		Label           string `json:"label"`
+		Name            string `json:"name"`
+		VaccinationDate string `json:"vaccination_date"`
 	} `json:"value"`
 }
 
@@ -895,7 +897,7 @@ func TestVaccination_LinkedRecordsLifecycle(t *testing.T) {
 	patch = doRequest(t, http.MethodPatch, "/vaccinations/"+created.ID+"?tz=UTC", map[string]any{
 		"next_date":            nextDate,
 		"add_reminder_on_next": true,
-		"next_time":            "10:00",
+		"next_reminder_time":   "10:00",
 	}, tokens.AccessToken)
 	require.Equalf(t, http.StatusOK, patch.status, "%s", patch.body)
 	patch.decode(t, &linked)
@@ -954,7 +956,7 @@ func TestVaccination_LinkedRecordsLifecycle(t *testing.T) {
 	require.Empty(t, listPetEvents(t, tokens.AccessToken, petID))
 }
 
-// administered_time/next_time прививки и times курса лекарств — местное время пояса tz:
+// administered_time/next_reminder_time прививки и times курса лекарств — местное время пояса tz:
 // факт и напоминания создаются/переносятся на соответствующий момент, а не на
 // то же время суток в UTC.
 func TestVetPassport_LinkedRecordsUseClientTimeZone(t *testing.T) {

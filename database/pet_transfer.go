@@ -470,8 +470,8 @@ func copyEventsForPetWith(exec dbExecutor, eventIDs []uuid.UUID, petID uuid.UUID
 			SELECT m.source_id, m.copy_id
 			FROM unnest($1::uuid[], $2::uuid[]) AS m(source_id, copy_id)
 		), copied_events AS (
-			INSERT INTO event (id, user_id, date_time, type, notes, value)
-			SELECT c.copy_id, $3, e.date_time, e.type, e.notes, e.value
+			INSERT INTO event (id, user_id, date_time, type, notes, value, has_time)
+			SELECT c.copy_id, $3, e.date_time, e.type, e.notes, e.value, e.has_time
 			FROM copies c JOIN event e ON e.id = c.source_id
 		), copied_links AS (
 			INSERT INTO event_pet (event_id, pet_id, position)

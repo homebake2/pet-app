@@ -15,21 +15,21 @@ import (
 
 // Системный тип события vaccination: факт, напоминание на следующую
 // вакцинацию и дополнительные напоминания несут type=vaccination и
-// value={name[, vaccination_at]}.
+// value={name[, vaccination_date]}.
 
-func assertExtrasVaccinationAt(t *testing.T, token string, item vaccinationItemBody, name, at string) {
+func assertExtrasVaccinationDate(t *testing.T, token string, item vaccinationItemBody, name, date string) {
 	t.Helper()
 	require.NotEmpty(t, item.ExtraReminders)
 	for _, extra := range item.ExtraReminders {
 		plan := getReminderPlan(t, token, extra.PlanID)
 		require.Equal(t, "vaccination", plan.Type)
 		require.Equal(t, name, plan.Value.Name)
-		require.Equal(t, at, plan.Value.VaccinationAt)
+		require.Equal(t, date, plan.Value.VaccinationDate)
 	}
 }
 
 // Создание: факт и напоминания — type=vaccination; у основного и факта нет
-// vaccination_at, у дополнительных он равен моменту next_date + next_time.
+// vaccination_date, у дополнительных она равна next_date.
 func TestVaccinationType_CreateWritesTypedRecords(t *testing.T) {
 	resetDB(t)
 	tokens := registerUser(t, uniqueLogin(t), "password123")
@@ -40,37 +40,38 @@ func TestVaccinationType_CreateWritesTypedRecords(t *testing.T) {
 	require.Len(t, events, 1)
 	require.Equal(t, "vaccination", events[0].Type)
 	require.Equal(t, "Rabies", events[0].Value.Name)
-	require.Empty(t, events[0].Value.VaccinationAt)
+	require.Empty(t, events[0].Value.VaccinationDate)
 
 	main := getReminderPlan(t, tokens.AccessToken, *item.NextPlanID)
 	require.Equal(t, "vaccination", main.Type)
 	require.Equal(t, "Rabies", main.Value.Name)
-	require.Empty(t, main.Value.VaccinationAt)
+	require.Empty(t, main.Value.VaccinationDate)
 
-	assertExtrasVaccinationAt(t, tokens.AccessToken, item, "Rabies", futureDate(30)+"T10:00:00Z")
+	assertExtrasVaccinationDate(t, tokens.AccessToken, item, "Rabies", futureDate(30))
 }
 
-// vaccination_at записывается со смещением пояса tz запроса.
-func TestVaccinationType_VaccinationAtUsesTimeZoneOffset(t *testing.T) {
+// vaccination_date — календарная дата next_date и не зависит от пояса tz
+// запроса.
+func TestVaccinationType_VaccinationDateIndependentOfTimeZone(t *testing.T) {
 	resetDB(t)
 	tokens := registerUser(t, uniqueLogin(t), "password123")
 	petID := createPet(t, tokens.AccessToken, "Барсик")
 
-	resp := doRequest(t, http.MethodPost, "/pet/"+petID+"/vaccinations?tz=Europe/Moscow", map[string]any{
+	resp := doRequest(t, http.MethodPost, "/pet/"+petID+"/vaccinations?tz=Pacific/Auckland", map[string]any{
 		"name": "Rabies", "administered_date": "2024-01-01",
-		"next_date": futureDate(30), "next_time": "10:00",
+		"next_date": futureDate(30), "next_reminder_time": "01:00", "add_reminder_on_next": true,
 		"extra_reminders": []map[string]any{extraReminder(futureDate(10), "08:00")},
 	}, tokens.AccessToken)
 	require.Equalf(t, http.StatusCreated, resp.status, "%s", resp.body)
 
 	items := listVaccinations(t, tokens.AccessToken, petID)
-	assertExtrasVaccinationAt(t, tokens.AccessToken, items[0], "Rabies", futureDate(30)+"T10:00:00+03:00")
+	assertExtrasVaccinationDate(t, tokens.AccessToken, items[0], "Rabies", futureDate(30))
 }
 
 // PATCH вакцинации: смена name обновляет value.name у факта, основного и
-// дополнительных; смена next_date/next_time пересчитывает vaccination_at
+// дополнительных; смена next_date пересчитывает vaccination_date
 // дополнительных, не трогая их расписание.
-func TestVaccinationType_PatchSyncsNameAndVaccinationAt(t *testing.T) {
+func TestVaccinationType_PatchSyncsNameAndVaccinationDate(t *testing.T) {
 	resetDB(t)
 	tokens := registerUser(t, uniqueLogin(t), "password123")
 	petID := createPet(t, tokens.AccessToken, "Барсик")
@@ -83,17 +84,17 @@ func TestVaccinationType_PatchSyncsNameAndVaccinationAt(t *testing.T) {
 	require.Equal(t, "Rabies 2", events[0].Value.Name)
 	require.Equal(t, "Rabies 2", getReminderPlan(t, tokens.AccessToken, *item.NextPlanID).Value.Name)
 	items := listVaccinations(t, tokens.AccessToken, petID)
-	assertExtrasVaccinationAt(t, tokens.AccessToken, items[0], "Rabies 2", futureDate(30)+"T10:00:00Z")
+	assertExtrasVaccinationDate(t, tokens.AccessToken, items[0], "Rabies 2", futureDate(30))
 
-	move := doRequest(t, http.MethodPatch, path, map[string]any{"next_date": futureDate(40), "next_time": "11:30"}, tokens.AccessToken)
+	move := doRequest(t, http.MethodPatch, path, map[string]any{"next_date": futureDate(40), "next_reminder_time": "11:30"}, tokens.AccessToken)
 	require.Equalf(t, http.StatusOK, move.status, "%s", move.body)
 	items = listVaccinations(t, tokens.AccessToken, petID)
-	assertExtrasVaccinationAt(t, tokens.AccessToken, items[0], "Rabies 2", futureDate(40)+"T11:30:00Z")
+	assertExtrasVaccinationDate(t, tokens.AccessToken, items[0], "Rabies 2", futureDate(40))
 	require.Equal(t, futureDate(10), items[0].ExtraReminders[0].Date)
 	require.Equal(t, "08:00", items[0].ExtraReminders[0].Time)
 	require.Equal(t, futureDate(20), items[0].ExtraReminders[1].Date)
 
-	// Новое дополнительное создаётся сразу с актуальным vaccination_at.
+	// Новое дополнительное создаётся сразу с актуальным vaccination_date.
 	add := doRequest(t, http.MethodPatch, path, map[string]any{
 		"extra_reminders": []map[string]any{
 			{"plan_id": items[0].ExtraReminders[0].PlanID, "date": futureDate(10), "time": "08:00"},
@@ -103,12 +104,12 @@ func TestVaccinationType_PatchSyncsNameAndVaccinationAt(t *testing.T) {
 	require.Equalf(t, http.StatusOK, add.status, "%s", add.body)
 	items = listVaccinations(t, tokens.AccessToken, petID)
 	require.Len(t, items[0].ExtraReminders, 2)
-	assertExtrasVaccinationAt(t, tokens.AccessToken, items[0], "Rabies 2", futureDate(40)+"T11:30:00Z")
+	assertExtrasVaccinationDate(t, tokens.AccessToken, items[0], "Rabies 2", futureDate(40))
 }
 
-// Перенос основного напоминания из календаря пересчитывает vaccination_at
+// Перенос основного напоминания из календаря пересчитывает vaccination_date
 // дополнительных в той же транзакции.
-func TestVaccinationType_CalendarMoveSyncsVaccinationAt(t *testing.T) {
+func TestVaccinationType_CalendarMoveSyncsVaccinationDate(t *testing.T) {
 	resetDB(t)
 	tokens := registerUser(t, uniqueLogin(t), "password123")
 	petID := createPet(t, tokens.AccessToken, "Барсик")
@@ -121,7 +122,7 @@ func TestVaccinationType_CalendarMoveSyncsVaccinationAt(t *testing.T) {
 
 	items := listVaccinations(t, tokens.AccessToken, petID)
 	require.Equal(t, futureDate(45), *items[0].NextDate)
-	assertExtrasVaccinationAt(t, tokens.AccessToken, items[0], "Rabies", futureDate(45)+"T16:20:00Z")
+	assertExtrasVaccinationDate(t, tokens.AccessToken, items[0], "Rabies", futureDate(45))
 	// Расписание дополнительных не меняется.
 	require.Equal(t, futureDate(10), items[0].ExtraReminders[0].Date)
 	require.Equal(t, "08:00", items[0].ExtraReminders[0].Time)
@@ -164,7 +165,7 @@ func TestVaccinationType_Prohibitions(t *testing.T) {
 	}, tokens.AccessToken)
 	require.Equalf(t, http.StatusBadRequest, toVaccination.status, "%s", toVaccination.body)
 	editable := doRequest(t, http.MethodPatch, "/events/"+eventID, map[string]any{
-		"date": "2024-01-05T10:00:00Z", "notes": "заметка",
+		"date": "2024-01-05T00:00:00Z", "notes": "заметка",
 	}, tokens.AccessToken)
 	require.Equalf(t, http.StatusNoContent, editable.status, "%s", editable.body)
 
@@ -211,11 +212,11 @@ func TestVaccinationType_NotInStats(t *testing.T) {
 }
 
 // Импорт принимает события и настройки type=vaccination (в том числе
-// vaccination_at у дополнительных), проверяя форму value.
+// vaccination_date у дополнительных), проверяя форму value.
 func TestVaccinationType_Import(t *testing.T) {
 	resetDB(t)
 	tokens := registerUser(t, uniqueLogin(t), "correct-password")
-	moment := futureDate(30) + "T10:00:00Z"
+	nextDate := futureDate(30)
 
 	body := map[string]any{
 		"pets": []map[string]any{{"local_id": "local-cat", "name": "Барсик", "species": "cat"}},
@@ -225,7 +226,7 @@ func TestVaccinationType_Import(t *testing.T) {
 		"reminder_plans": []map[string]any{
 			{
 				"local_id": "plan-extra", "pet_local_ids": []string{"local-cat"}, "type": "vaccination",
-				"value":          map[string]any{"name": "Rabies", "vaccination_at": moment},
+				"value":          map[string]any{"name": "Rabies", "vaccination_date": nextDate},
 				"frequency_type": "once", "times": []string{"08:00"}, "start_date": futureDate(10), "tz": "UTC",
 				"reminders": []map[string]any{{"local_id": "rem-extra", "remind_at": futureDate(10) + "T08:00:00Z"}},
 			},
@@ -235,7 +236,7 @@ func TestVaccinationType_Import(t *testing.T) {
 		map[string]string{"Idempotency-Key": uuid.NewString()})
 	require.Equalf(t, http.StatusOK, resp.status, "%s", resp.body)
 	require.Equal(t, 1, countRows(t, `SELECT COUNT(*) FROM event WHERE type = 'vaccination' AND value ->> 'name' = 'Rabies'`))
-	require.Equal(t, 1, countRows(t, `SELECT COUNT(*) FROM reminder_plan WHERE type = 'vaccination' AND value ->> 'vaccination_at' = $1`, moment))
+	require.Equal(t, 1, countRows(t, `SELECT COUNT(*) FROM reminder_plan WHERE type = 'vaccination' AND value ->> 'vaccination_date' = $1`, nextDate))
 
 	bad := map[string]any{
 		"pets": []map[string]any{{"local_id": "local-dog", "name": "Рекс", "species": "dog"}},
@@ -249,40 +250,37 @@ func TestVaccinationType_Import(t *testing.T) {
 	require.Equalf(t, http.StatusBadRequest, badResp.status, "%s", badResp.body)
 }
 
-// Миграция 000031: факты и настройки напоминаний вакцинации переводятся с
-// type=other/value.label на type=vaccination/value.name (у дополнительных —
-// ещё vaccination_at); down возвращает прежнюю форму.
-func TestVaccinationType_Migration(t *testing.T) {
+// Миграция 000044: вниз и снова вверх на данных вакцинации — после down
+// возвращаются next_time и value.vaccination_at, а повторный up переносит
+// value.vaccination_at в value.vaccination_date (по поясу настроек), заполняет
+// completed_on из completed_at и сохраняет события со временем.
+func TestVaccinationRework_MigrationRoundTrip(t *testing.T) {
 	resetDB(t)
 	tokens := registerUser(t, uniqueLogin(t), "password123")
 	petID := createPet(t, tokens.AccessToken, "Барсик")
-	createVaccinationWithExtras(t, tokens.AccessToken, petID)
-	other := createEventReturningID(t, tokens.AccessToken, petID, "2024-01-02T08:00:00Z", "other", map[string]any{"label": "хромота"})
+	id, _ := createVaccinationWithExtras(t, tokens.AccessToken, petID)
+	done := createVaccinationReturningID(t, tokens.AccessToken, petID, map[string]any{
+		"name": "Distemper", "administered_date": "2023-01-01", "next_date": futureDate(50),
+	})
+	completed := doRequest(t, http.MethodPost, "/vaccinations/"+done+"/complete?tz=UTC", map[string]any{"performed_date": "2024-02-02"}, tokens.AccessToken)
+	require.Equalf(t, http.StatusOK, completed.status, "%s", completed.body)
 
-	// Приводим данные к форме до миграции.
-	_, err := database.DB.Exec(`UPDATE event SET type = 'other', value = '{"label":"Вакцинация: Rabies"}'::jsonb WHERE type = 'vaccination'`)
-	require.NoError(t, err)
-	_, err = database.DB.Exec(`UPDATE reminder_plan SET type = 'other', value = '{"label":"Вакцинация: Rabies"}'::jsonb`)
-	require.NoError(t, err)
-
-	up, err := os.ReadFile("../database/migrations/000031_vaccination_event_type.up.sql")
-	require.NoError(t, err)
-	_, err = database.DB.Exec(string(up))
-	require.NoError(t, err)
-
-	require.Equal(t, 1, countRows(t, `SELECT COUNT(*) FROM event WHERE type = 'vaccination' AND value = '{"name":"Rabies"}'::jsonb`))
-	require.Equal(t, 1, countRows(t, `SELECT COUNT(*) FROM event WHERE id = $1 AND type = 'other'`, other))
-	require.Equal(t, 1, countRows(t, `SELECT COUNT(*) FROM reminder_plan WHERE source = 'vaccination' AND type = 'vaccination' AND value = '{"name":"Rabies"}'::jsonb`))
-	require.Equal(t, 2, countRows(t,
-		`SELECT COUNT(*) FROM reminder_plan WHERE source = 'vaccination_extra' AND type = 'vaccination' AND value ->> 'name' = 'Rabies' AND value ->> 'vaccination_at' = $1`,
-		futureDate(30)+"T10:00:00Z"))
-
-	down, err := os.ReadFile("../database/migrations/000031_vaccination_event_type.down.sql")
+	down, err := os.ReadFile("../database/migrations/000044_vaccination_rework.down.sql")
 	require.NoError(t, err)
 	_, err = database.DB.Exec(string(down))
 	require.NoError(t, err)
-	require.Equal(t, 0, countRows(t, `SELECT COUNT(*) FROM event WHERE type = 'vaccination'`))
-	require.Equal(t, 0, countRows(t, `SELECT COUNT(*) FROM reminder_plan WHERE type = 'vaccination'`))
-	require.Equal(t, 1, countRows(t, `SELECT COUNT(*) FROM event WHERE type = 'other' AND value ->> 'label' = 'Вакцинация: Rabies'`))
-	require.Equal(t, 3, countRows(t, `SELECT COUNT(*) FROM reminder_plan WHERE type = 'other' AND value ->> 'label' = 'Вакцинация: Rabies'`))
+	require.Equal(t, 2, countRows(t,
+		`SELECT COUNT(*) FROM reminder_plan WHERE source = 'vaccination_extra' AND source_id = $1 AND value ->> 'vaccination_at' = $2`,
+		id, futureDate(30)+"T00:00:00Z"))
+	require.Equal(t, 1, countRows(t, `SELECT COUNT(*) FROM vaccination WHERE id = $1 AND next_time = '10:00'`, id))
+
+	up, err := os.ReadFile("../database/migrations/000044_vaccination_rework.up.sql")
+	require.NoError(t, err)
+	_, err = database.DB.Exec(string(up))
+	require.NoError(t, err)
+	require.Equal(t, 2, countRows(t,
+		`SELECT COUNT(*) FROM reminder_plan WHERE source = 'vaccination_extra' AND source_id = $1 AND value ->> 'vaccination_date' = $2 AND NOT value ? 'vaccination_at'`,
+		id, futureDate(30)))
+	require.Equal(t, 1, countRows(t, `SELECT COUNT(*) FROM vaccination WHERE id = $1 AND completed_on = (completed_at AT TIME ZONE 'UTC')::date`, done))
+	require.Equal(t, 0, countRows(t, `SELECT COUNT(*) FROM event WHERE NOT has_time`))
 }

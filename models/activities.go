@@ -16,6 +16,9 @@ type ActivityEvent struct {
 	Pets []EventPetRef `json:"pets"`
 	// Author — автор события; null, если питомцем пользуется один человек.
 	Author *EventAuthor `json:"author"`
+	// HasTime отдаётся только как false у события без времени; отсутствие
+	// поля означает has_time = true.
+	HasTime *bool `json:"has_time,omitempty"`
 }
 
 // ActivityDay represents events for a single day
@@ -73,6 +76,9 @@ type ActivitiesDayItem struct {
 	// Author — автор записи (факта либо настроек напоминания); null, если
 	// питомцем пользуется один человек.
 	Author *EventAuthor `json:"author"`
+	// HasTime — у item_type=event: false у события без времени (дата — календарная
+	// дата YYYY-MM-DDT00:00:00Z); у напоминаний не задан.
+	HasTime *bool `json:"has_time,omitempty"`
 }
 
 // ActivitiesDayPetRef — питомец элемента списка дня: ссылка на питомца плюс

@@ -63,12 +63,15 @@ func GetActivitiesCalendarHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	start, end := localDaysBounds(fromDate, toDate, loc)
+	fromDay, toDayEnd := utcDaysBounds(fromDate, toDate)
 	var (
 		eventCounts, reminderCounts map[string]int
 		eventsErr, remindersErr     error
 	)
 	runParallel(
-		func() { eventCounts, eventsErr = database.CountEventsByUserIDGroupedByDay(userID, start, end, loc) },
+		func() {
+			eventCounts, eventsErr = database.CountEventsByUserIDGroupedByDay(userID, start, end, fromDay, toDayEnd, loc)
+		},
 		func() {
 			reminderCounts, remindersErr = database.CountRemindersByUserIDGroupedByDay(userID, start, end, loc)
 		},
@@ -195,10 +198,11 @@ func GetActivitiesDayHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	start, end := localDaysBounds(date, date, loc)
+	fromDay, toDayEnd := utcDaysBounds(date, date)
 	// Факты и напоминания не зависят друг от друга — читаются одновременно.
 	var eventBranch, reminderBranch dayBranch
 	runParallel(
-		func() { eventBranch = dayEventItems(userID, start, end) },
+		func() { eventBranch = dayEventItems(userID, start, end, fromDay, toDayEnd) },
 		func() { reminderBranch = dayReminderItems(userID, start, end) },
 	)
 	for _, branch := range []dayBranch{eventBranch, reminderBranch} {
@@ -211,8 +215,16 @@ func GetActivitiesDayHandler(w http.ResponseWriter, r *http.Request) {
 
 	// Моменты у фактов и напоминаний отдаются одним форматом RFC3339 (UTC,
 	// секундная точность), поэтому сортировка по строке эквивалентна
-	// сортировке по времени.
+	// сортировке по времени. События без времени идут первыми, между собой —
+	// по id.
 	sort.SliceStable(items, func(i, j int) bool {
+		noTimeI, noTimeJ := isNoTimeItem(items[i]), isNoTimeItem(items[j])
+		if noTimeI != noTimeJ {
+			return noTimeI
+		}
+		if noTimeI {
+			return items[i].ID < items[j].ID
+		}
 		if items[i].Date != items[j].Date {
 			return items[i].Date < items[j].Date
 		}
@@ -235,8 +247,8 @@ type dayBranch struct {
 
 // dayEventItems читает факты дня с их файлами и авторами. Количество файлов и
 // авторы зависят только от прочитанных событий и запрашиваются одновременно.
-func dayEventItems(userID string, start, end time.Time) dayBranch {
-	eventsFull, err := database.GetEventsByUserIDInRange(userID, start, end)
+func dayEventItems(userID string, start, end, fromDay, toDayEnd time.Time) dayBranch {
+	eventsFull, err := database.GetEventsByUserIDInRange(userID, start, end, fromDay, toDayEnd)
 	if err != nil {
 		return dayBranch{message: "Ошибка получения событий", err: err}
 	}
@@ -268,6 +280,7 @@ func dayEventItems(userID string, start, end time.Time) dayBranch {
 		if e.Event.Notes.Valid {
 			notes = &e.Event.Notes.String
 		}
+		hasTime := e.Event.HasTime
 		items = append(items, models.ActivitiesDayItem{
 			ItemType:   models.ActivityItemTypeEvent,
 			ID:         e.Event.ID.String(),
@@ -278,6 +291,7 @@ func dayEventItems(userID string, start, end time.Time) dayBranch {
 			FilesCount: filesCounts[e.Event.ID],
 			Pets:       database.ActivitiesDayPetRefs(e.Pets),
 			Author:     authors[i],
+			HasTime:    &hasTime,
 		})
 	}
 	return dayBranch{items: items}
@@ -294,4 +308,9 @@ func dayReminderItems(userID string, start, end time.Time) dayBranch {
 		return dayBranch{message: "Ошибка получения количества файлов напоминаний", err: err}
 	}
 	return dayBranch{items: items}
+}
+
+// isNoTimeItem сообщает, что элемент дня — событие без времени.
+func isNoTimeItem(item models.ActivitiesDayItem) bool {
+	return item.HasTime != nil && !*item.HasTime
 }

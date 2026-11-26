@@ -854,8 +854,8 @@ func TestPetByIDHandler_RoutesToEvents(t *testing.T) {
 	mock := setupMockDB(t)
 	expectTokensValid(mock, testUserID)
 	expectPetRole(mock, "owner")
-	mock.ExpectQuery(`SELECT e\.id, e\.user_id, e\.date_time, e\.type, e\.notes, e\.value\s+FROM event e\s+JOIN event_pet ep ON ep\.event_id = e\.id\s+WHERE ep\.pet_id = \$1\s+AND e\.deleted_at IS NULL[\s\S]*ORDER BY e\.date_time DESC[\s\S]*LIMIT \$3 OFFSET \$4`).
-		WillReturnRows(sqlmock.NewRows(eventColumnNames))
+	mock.ExpectQuery(`SELECT e\.id, e\.user_id, e\.date_time, e\.type, e\.notes, e\.value, e\.has_time\s+FROM event e\s+JOIN event_pet ep ON ep\.event_id = e\.id\s+WHERE ep\.pet_id = \$1\s+AND e\.deleted_at IS NULL[\s\S]*ORDER BY e\.date_time DESC[\s\S]*LIMIT \$3 OFFSET \$4`).
+		WillReturnRows(newEventRows().Rows)
 	mock.ExpectQuery(`SELECT COUNT\(\*\)\s+FROM event e\s+JOIN event_pet ep ON ep\.event_id = e\.id\s+WHERE ep\.pet_id = \$1\s+AND e\.deleted_at IS NULL`).
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
 	expectAvailableFilters(mock, 0, 0)
@@ -918,9 +918,9 @@ func TestGetPetEventsHandler_PaginationDefaults(t *testing.T) {
 	mock := setupMockDB(t)
 	expectTokensValid(mock, testUserID)
 	expectPetRole(mock, "owner")
-	mock.ExpectQuery(`SELECT e\.id, e\.user_id, e\.date_time, e\.type, e\.notes, e\.value\s+FROM event e\s+JOIN event_pet ep ON ep\.event_id = e\.id\s+WHERE ep\.pet_id = \$1\s+AND e\.deleted_at IS NULL[\s\S]*ORDER BY e\.date_time DESC[\s\S]*LIMIT \$3 OFFSET \$4`).
+	mock.ExpectQuery(`SELECT e\.id, e\.user_id, e\.date_time, e\.type, e\.notes, e\.value, e\.has_time\s+FROM event e\s+JOIN event_pet ep ON ep\.event_id = e\.id\s+WHERE ep\.pet_id = \$1\s+AND e\.deleted_at IS NULL[\s\S]*ORDER BY e\.date_time DESC[\s\S]*LIMIT \$3 OFFSET \$4`).
 		WithArgs(sqlmock.AnyArg(), testUserID, 50, 0).
-		WillReturnRows(sqlmock.NewRows(eventColumnNames))
+		WillReturnRows(newEventRows().Rows)
 	mock.ExpectQuery(`SELECT COUNT\(\*\)\s+FROM event e\s+JOIN event_pet ep ON ep\.event_id = e\.id\s+WHERE ep\.pet_id = \$1\s+AND e\.deleted_at IS NULL`).
 		WithArgs(sqlmock.AnyArg(), testUserID).
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
@@ -938,9 +938,9 @@ func TestGetPetEventsHandler_LimitClampedTo200(t *testing.T) {
 	mock := setupMockDB(t)
 	expectTokensValid(mock, testUserID)
 	expectPetRole(mock, "owner")
-	mock.ExpectQuery(`SELECT e\.id, e\.user_id, e\.date_time, e\.type, e\.notes, e\.value\s+FROM event e\s+JOIN event_pet ep ON ep\.event_id = e\.id\s+WHERE ep\.pet_id = \$1\s+AND e\.deleted_at IS NULL[\s\S]*ORDER BY e\.date_time DESC[\s\S]*LIMIT \$3 OFFSET \$4`).
+	mock.ExpectQuery(`SELECT e\.id, e\.user_id, e\.date_time, e\.type, e\.notes, e\.value, e\.has_time\s+FROM event e\s+JOIN event_pet ep ON ep\.event_id = e\.id\s+WHERE ep\.pet_id = \$1\s+AND e\.deleted_at IS NULL[\s\S]*ORDER BY e\.date_time DESC[\s\S]*LIMIT \$3 OFFSET \$4`).
 		WithArgs(sqlmock.AnyArg(), testUserID, 200, 5).
-		WillReturnRows(sqlmock.NewRows(eventColumnNames))
+		WillReturnRows(newEventRows().Rows)
 	mock.ExpectQuery(`SELECT COUNT\(\*\)\s+FROM event e\s+JOIN event_pet ep ON ep\.event_id = e\.id\s+WHERE ep\.pet_id = \$1\s+AND e\.deleted_at IS NULL`).
 		WithArgs(sqlmock.AnyArg(), testUserID).
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
@@ -981,9 +981,9 @@ func TestGetPetEventsHandler_SearchFiltersAndReturnsTotal(t *testing.T) {
 	mock := setupMockDB(t)
 	expectTokensValid(mock, testUserID)
 	expectPetRole(mock, "owner")
-	mock.ExpectQuery(`(?s)SELECT e\.id, e\.user_id, e\.date_time, e\.type, e\.notes, e\.value\s+FROM event e\s+JOIN event_pet ep ON ep\.event_id = e\.id\s+WHERE ep\.pet_id = \$1\s+AND e\.deleted_at IS NULL[\s\S]*AND \(\s*e\.notes ILIKE \$5.*e\.value ->> 'label' ILIKE \$5.*e\.value ->> 'name' ILIKE \$5.*\)[\s\S]*ORDER BY e\.date_time DESC.*LIMIT \$3 OFFSET \$4`).
+	mock.ExpectQuery(`(?s)SELECT e\.id, e\.user_id, e\.date_time, e\.type, e\.notes, e\.value, e\.has_time\s+FROM event e\s+JOIN event_pet ep ON ep\.event_id = e\.id\s+WHERE ep\.pet_id = \$1\s+AND e\.deleted_at IS NULL[\s\S]*AND \(\s*e\.notes ILIKE \$5.*e\.value ->> 'label' ILIKE \$5.*e\.value ->> 'name' ILIKE \$5.*\)[\s\S]*ORDER BY e\.date_time DESC.*LIMIT \$3 OFFSET \$4`).
 		WithArgs(sqlmock.AnyArg(), testUserID, 50, 0, "%вакцина%").
-		WillReturnRows(sqlmock.NewRows(eventColumnNames).
+		WillReturnRows(newEventRows().
 			AddRow(testEventID, testUserID, time.Now(), "other", sql.NullString{String: "вакцина от бешенства", Valid: true}, []byte(`{"label":"вакцина"}`)))
 	expectEventPets(mock, testEventID, petRex)
 	mock.ExpectQuery(`(?s)SELECT COUNT\(\*\)\s+FROM event e\s+JOIN event_pet ep ON ep\.event_id = e\.id\s+WHERE ep\.pet_id = \$1\s+AND e\.deleted_at IS NULL[\s\S]*AND \(\s*e\.notes ILIKE \$3.*e\.value ->> 'label' ILIKE \$3.*e\.value ->> 'name' ILIKE \$3.*\)`).
@@ -1013,9 +1013,9 @@ func TestGetPetEventsHandler_EmptySearchOmitsFilter(t *testing.T) {
 	mock := setupMockDB(t)
 	expectTokensValid(mock, testUserID)
 	expectPetRole(mock, "owner")
-	mock.ExpectQuery(`SELECT e\.id, e\.user_id, e\.date_time, e\.type, e\.notes, e\.value\s+FROM event e\s+JOIN event_pet ep ON ep\.event_id = e\.id\s+WHERE ep\.pet_id = \$1\s+AND e\.deleted_at IS NULL[\s\S]*ORDER BY e\.date_time DESC[\s\S]*LIMIT \$3 OFFSET \$4`).
+	mock.ExpectQuery(`SELECT e\.id, e\.user_id, e\.date_time, e\.type, e\.notes, e\.value, e\.has_time\s+FROM event e\s+JOIN event_pet ep ON ep\.event_id = e\.id\s+WHERE ep\.pet_id = \$1\s+AND e\.deleted_at IS NULL[\s\S]*ORDER BY e\.date_time DESC[\s\S]*LIMIT \$3 OFFSET \$4`).
 		WithArgs(sqlmock.AnyArg(), testUserID, 50, 0).
-		WillReturnRows(sqlmock.NewRows(eventColumnNames))
+		WillReturnRows(newEventRows().Rows)
 	mock.ExpectQuery(`SELECT COUNT\(\*\)\s+FROM event e\s+JOIN event_pet ep ON ep\.event_id = e\.id\s+WHERE ep\.pet_id = \$1\s+AND e\.deleted_at IS NULL`).
 		WithArgs(sqlmock.AnyArg(), testUserID).
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
@@ -1032,7 +1032,7 @@ func TestGetPetEventsHandler_EmptySearchOmitsFilter(t *testing.T) {
 // expectAvailableFilters мокирует два запроса блока available_filters
 // (итоги + разбивка по типам) с заданным числом событий и дней.
 func expectAvailableFilters(mock sqlmock.Sqlmock, total, days int, typeCounts ...any) {
-	mock.ExpectQuery(`SELECT COUNT\(\*\), COUNT\(DISTINCT \(e\.date_time AT TIME ZONE \$2\)::date\)\s+FROM event e\s+JOIN event_pet ep ON ep\.event_id = e\.id\s+WHERE ep\.pet_id = \$1\s+AND e\.deleted_at IS NULL`).
+	mock.ExpectQuery(`SELECT COUNT\(\*\), COUNT\(DISTINCT CASE WHEN e\.has_time THEN \(e\.date_time AT TIME ZONE \$2\)::date ELSE \(e\.date_time AT TIME ZONE 'UTC'\)::date END\)\s+FROM event e\s+JOIN event_pet ep ON ep\.event_id = e\.id\s+WHERE ep\.pet_id = \$1\s+AND e\.deleted_at IS NULL`).
 		WillReturnRows(sqlmock.NewRows([]string{"count", "days"}).AddRow(total, days))
 	rows := sqlmock.NewRows([]string{"type", "count"})
 	for i := 0; i+1 < len(typeCounts); i += 2 {
@@ -1051,11 +1051,11 @@ func TestGetPetEventsHandler_TypesAndPeriodFilters(t *testing.T) {
 	expectPetRole(mock, "owner")
 	from := time.Date(2026, 10, 1, 0, 0, 0, 0, time.FixedZone("", 3*3600))
 	to := time.Date(2026, 10, 11, 0, 0, 0, 0, time.FixedZone("", 3*3600))
-	mock.ExpectQuery(`(?s)AND e\.deleted_at IS NULL[\s\S]*AND \(\s*e\.notes ILIKE \$5.*\)\s+AND e\.type = ANY\(\$6\)\s+AND e\.date_time >= \$7\s+AND e\.date_time < \$8\s+ORDER BY e\.date_time DESC.*LIMIT \$3 OFFSET \$4`).
-		WithArgs(sqlmock.AnyArg(), testUserID, 50, 10, "%кот%", sqlmock.AnyArg(), from.UTC(), to.UTC()).
-		WillReturnRows(sqlmock.NewRows(eventColumnNames))
-	mock.ExpectQuery(`(?s)SELECT COUNT\(\*\)\s+FROM event e.*AND \(\s*e\.notes ILIKE \$3.*\)\s+AND e\.type = ANY\(\$4\)\s+AND e\.date_time >= \$5\s+AND e\.date_time < \$6`).
-		WithArgs(sqlmock.AnyArg(), testUserID, "%кот%", sqlmock.AnyArg(), from.UTC(), to.UTC()).
+	mock.ExpectQuery(`(?s)AND e\.deleted_at IS NULL[\s\S]*AND \(\s*e\.notes ILIKE \$5.*\)\s+AND e\.type = ANY\(\$6\)\s+AND \(e\.has_time AND e\.date_time >= \$7 OR NOT e\.has_time AND e\.date_time >= \$8\)\s+AND \(e\.has_time AND e\.date_time < \$9 OR NOT e\.has_time AND e\.date_time < \$10\)\s+ORDER BY e\.date_time DESC.*LIMIT \$3 OFFSET \$4`).
+		WithArgs(sqlmock.AnyArg(), testUserID, 50, 10, "%кот%", sqlmock.AnyArg(), from.UTC(), sqlmock.AnyArg(), to.UTC(), sqlmock.AnyArg()).
+		WillReturnRows(newEventRows().Rows)
+	mock.ExpectQuery(`(?s)SELECT COUNT\(\*\)\s+FROM event e.*AND \(\s*e\.notes ILIKE \$3.*\)\s+AND e\.type = ANY\(\$4\)\s+AND \(e\.has_time AND e\.date_time >= \$5 OR NOT e\.has_time AND e\.date_time >= \$6\)\s+AND \(e\.has_time AND e\.date_time < \$7 OR NOT e\.has_time AND e\.date_time < \$8\)`).
+		WithArgs(sqlmock.AnyArg(), testUserID, "%кот%", sqlmock.AnyArg(), from.UTC(), sqlmock.AnyArg(), to.UTC(), sqlmock.AnyArg()).
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(3))
 
 	w := httptest.NewRecorder()
@@ -1079,7 +1079,7 @@ func TestGetPetEventsHandler_AvailableFiltersIgnoreFilters(t *testing.T) {
 	expectTokensValid(mock, testUserID)
 	expectPetRole(mock, "owner")
 	mock.ExpectQuery(`SELECT e\.id, e\.user_id`).
-		WillReturnRows(sqlmock.NewRows(eventColumnNames))
+		WillReturnRows(newEventRows().Rows)
 	mock.ExpectQuery(`SELECT COUNT\(\*\)\s+FROM event e`).
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
 	mock.ExpectQuery(`SELECT COUNT\(\*\), COUNT\(DISTINCT`).
@@ -1109,7 +1109,7 @@ func TestGetPetEventsHandler_AvailableFiltersDefaultUTC(t *testing.T) {
 	expectTokensValid(mock, testUserID)
 	expectPetRole(mock, "owner")
 	mock.ExpectQuery(`SELECT e\.id, e\.user_id`).
-		WillReturnRows(sqlmock.NewRows(eventColumnNames))
+		WillReturnRows(newEventRows().Rows)
 	mock.ExpectQuery(`SELECT COUNT\(\*\)\s+FROM event e`).
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
 	mock.ExpectQuery(`SELECT COUNT\(\*\), COUNT\(DISTINCT`).

@@ -13,7 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Дополнительные напоминания вакцинации, next_time, completed_at и
+// Дополнительные напоминания вакцинации, completed_at/completed_on и
 // skip_administered_event (см. «Вакцинации — Backend»).
 
 type vaccinationExtraBody struct {
@@ -26,8 +26,18 @@ type vaccinationItemBody struct {
 	ID                  string                 `json:"id"`
 	Name                string                 `json:"name"`
 	NextDate            *string                `json:"next_date"`
-	NextTime            *string                `json:"next_time"`
+	NextReminderTime    *string                `json:"next_reminder_time"`
+	NextReminderRepeat  string                 `json:"next_reminder_repeat"`
+	AdministeredTime    *string                `json:"administered_time"`
 	CompletedAt         *string                `json:"completed_at"`
+	CompletedOn         *string                `json:"completed_on"`
+	PreviousID          *string                `json:"previous_vaccination_id"`
+	HasSuccessor        bool                   `json:"has_successor"`
+	Manufacturer        *string                `json:"manufacturer"`
+	BatchNumber         *string                `json:"batch_number"`
+	BatchExpiresOn      *string                `json:"batch_expires_on"`
+	Clinic              *string                `json:"clinic"`
+	Veterinarian        *string                `json:"veterinarian"`
 	AdministeredEventID *string                `json:"administered_event_id"`
 	NextPlanID          *string                `json:"next_plan_id"`
 	ExtraReminders      []vaccinationExtraBody `json:"extra_reminders"`
@@ -55,7 +65,7 @@ func createVaccinationWithExtras(t *testing.T, token, petID string) (vaccination
 	t.Helper()
 	resp := doRequest(t, http.MethodPost, "/pet/"+petID+"/vaccinations?tz=UTC", map[string]any{
 		"name": "Rabies", "administered_date": "2024-01-01",
-		"next_date": futureDate(30), "next_time": "10:00", "add_reminder_on_next": true,
+		"next_date": futureDate(30), "next_reminder_time": "10:00", "add_reminder_on_next": true,
 		"extra_reminders": []map[string]any{
 			extraReminder(futureDate(20), "09:00"),
 			extraReminder(futureDate(10), "08:00"),
@@ -76,8 +86,8 @@ func TestVaccinationExtras_CreateAndList(t *testing.T) {
 
 	id, item := createVaccinationWithExtras(t, tokens.AccessToken, petID)
 	require.Equal(t, id, item.ID)
-	require.NotNil(t, item.NextTime)
-	require.Equal(t, "10:00", *item.NextTime)
+	require.NotNil(t, item.NextReminderTime)
+	require.Equal(t, "10:00", *item.NextReminderTime)
 	require.NotNil(t, item.NextPlanID)
 	require.Nil(t, item.CompletedAt)
 
@@ -121,8 +131,8 @@ func TestVaccinationExtras_WithoutMainReminderAndSkipFact(t *testing.T) {
 	require.Len(t, items, 1)
 	require.Nil(t, items[0].AdministeredEventID)
 	require.Nil(t, items[0].NextPlanID)
-	require.NotNil(t, items[0].NextTime)
-	require.Equal(t, "00:00", *items[0].NextTime)
+	require.Nil(t, items[0].NextReminderTime)
+	require.Equal(t, "none", items[0].NextReminderRepeat)
 	require.Len(t, items[0].ExtraReminders, 1)
 	require.Empty(t, listPetEvents(t, tokens.AccessToken, petID))
 	require.Equal(t, 1, countRows(t, `SELECT COUNT(*) FROM reminder_plan`))
@@ -151,15 +161,15 @@ func TestVaccinationExtras_CreateValidation(t *testing.T) {
 			"extra_reminders": []map[string]any{extraReminder("2020-01-01", "08:00")},
 		},
 		"позже следующей вакцинации": {
-			"name": "Rabies", "administered_date": "2024-01-01", "next_date": futureDate(30), "next_time": "10:00",
-			"extra_reminders": []map[string]any{extraReminder(futureDate(30), "10:01")},
+			"name": "Rabies", "administered_date": "2024-01-01", "next_date": futureDate(30), "next_reminder_time": "10:00",
+			"extra_reminders": []map[string]any{extraReminder(futureDate(31), "10:01")},
 		},
 		"совпадение между собой": {
 			"name": "Rabies", "administered_date": "2024-01-01", "next_date": futureDate(30),
 			"extra_reminders": []map[string]any{extraReminder(futureDate(5), "08:00"), extraReminder(futureDate(5), "08:00")},
 		},
 		"совпадение с основным": {
-			"name": "Rabies", "administered_date": "2024-01-01", "next_date": futureDate(30), "next_time": "10:00",
+			"name": "Rabies", "administered_date": "2024-01-01", "next_date": futureDate(30), "next_reminder_time": "10:00",
 			"add_reminder_on_next": true,
 			"extra_reminders":      []map[string]any{extraReminder(futureDate(30), "10:00")},
 		},
@@ -187,7 +197,7 @@ func TestVaccinationExtras_IdempotentCreate(t *testing.T) {
 	petID := createPet(t, tokens.AccessToken, "Барсик")
 
 	body := map[string]any{
-		"name": "Rabies", "administered_date": "2024-01-01", "next_date": futureDate(30), "next_time": "10:00",
+		"name": "Rabies", "administered_date": "2024-01-01", "next_date": futureDate(30), "next_reminder_time": "10:00",
 		"add_reminder_on_next": true,
 		"extra_reminders":      []map[string]any{extraReminder(futureDate(10), "08:00")},
 	}
@@ -280,15 +290,13 @@ func TestVaccinationExtras_NextMomentInvariantAndClear(t *testing.T) {
 
 	tooEarly := doRequest(t, http.MethodPatch, path, map[string]any{"next_date": futureDate(15)}, tokens.AccessToken)
 	require.Equalf(t, http.StatusBadRequest, tooEarly.status, "%s", tooEarly.body)
-	tooEarlyTime := doRequest(t, http.MethodPatch, path, map[string]any{"next_date": futureDate(20), "next_time": "08:59"}, tokens.AccessToken)
-	require.Equalf(t, http.StatusBadRequest, tooEarlyTime.status, "%s", tooEarlyTime.body)
 	items := listVaccinations(t, tokens.AccessToken, petID)
 	require.Equal(t, futureDate(30), *items[0].NextDate)
-	require.Equal(t, "10:00", *items[0].NextTime)
+	require.Equal(t, "10:00", *items[0].NextReminderTime)
 	require.Len(t, items[0].ExtraReminders, 2)
 
 	// Допустимый перенос: основное напоминание переносится на месте.
-	ok := doRequest(t, http.MethodPatch, path, map[string]any{"next_date": futureDate(40), "next_time": "11:00"}, tokens.AccessToken)
+	ok := doRequest(t, http.MethodPatch, path, map[string]any{"next_date": futureDate(40), "next_reminder_time": "11:00"}, tokens.AccessToken)
 	require.Equalf(t, http.StatusOK, ok.status, "%s", ok.body)
 	main := getReminderPlan(t, tokens.AccessToken, *item.NextPlanID)
 	require.Equal(t, futureDate(40)+"T11:00:00Z", main.Reminders[0].RemindAt)
@@ -304,7 +312,7 @@ func TestVaccinationExtras_NextMomentInvariantAndClear(t *testing.T) {
 	require.Equalf(t, http.StatusOK, clear.status, "%s", clear.body)
 	items = listVaccinations(t, tokens.AccessToken, petID)
 	require.Nil(t, items[0].NextDate)
-	require.Nil(t, items[0].NextTime)
+	require.Nil(t, items[0].NextReminderTime)
 	require.Nil(t, items[0].CompletedAt, "очистка даты пользователем не завершает вакцинацию")
 	require.Empty(t, items[0].ExtraReminders)
 	require.Equal(t, 0, countRows(t, `SELECT COUNT(*) FROM reminder_plan`))
@@ -330,7 +338,7 @@ func TestVaccinationExtras_CalendarReschedule(t *testing.T) {
 	require.Equalf(t, http.StatusOK, ok.status, "%s", ok.body)
 	items := listVaccinations(t, tokens.AccessToken, petID)
 	require.Equal(t, futureDate(30), *items[0].NextDate)
-	require.Equal(t, "10:00", *items[0].NextTime)
+	require.Equal(t, "10:00", *items[0].NextReminderTime)
 	require.Equal(t, futureDate(11), items[0].ExtraReminders[0].Date)
 	require.Equal(t, "06:00", items[0].ExtraReminders[0].Time)
 
@@ -347,7 +355,7 @@ func TestVaccinationExtras_CalendarReschedule(t *testing.T) {
 	require.Equalf(t, http.StatusOK, moved.status, "%s", moved.body)
 	items = listVaccinations(t, tokens.AccessToken, petID)
 	require.Equal(t, futureDate(45), *items[0].NextDate)
-	require.Equal(t, "16:20", *items[0].NextTime)
+	require.Equal(t, "16:20", *items[0].NextReminderTime)
 
 	// Замена одного напоминания дополнительного — 409.
 	extra := getReminderPlan(t, tokens.AccessToken, item.ExtraReminders[0].PlanID)
@@ -398,9 +406,10 @@ func TestVaccinationExtras_CompleteFlow(t *testing.T) {
 
 	items = listVaccinations(t, tokens.AccessToken, petID)
 	require.Nil(t, items[0].NextDate)
-	require.Nil(t, items[0].NextTime)
+	require.Nil(t, items[0].NextReminderTime)
 	require.Nil(t, items[0].NextPlanID)
 	require.NotNil(t, items[0].CompletedAt)
+	require.NotNil(t, items[0].CompletedOn, "completed_on задан вместе с completed_at")
 	require.Empty(t, items[0].ExtraReminders)
 	require.Equal(t, 0, countRows(t, `SELECT COUNT(*) FROM reminder_plan`))
 
@@ -413,8 +422,8 @@ func TestVaccinationExtras_CompleteFlow(t *testing.T) {
 	require.Equalf(t, http.StatusOK, reopen.status, "%s", reopen.body)
 	items = listVaccinations(t, tokens.AccessToken, petID)
 	require.Nil(t, items[0].CompletedAt)
+	require.Nil(t, items[0].CompletedOn)
 	require.Equal(t, futureDate(60), *items[0].NextDate)
-	require.Equal(t, "00:00", *items[0].NextTime)
 }
 
 // Удаление вакцинации и мягкое удаление питомца жёстко удаляют настройки
@@ -463,7 +472,7 @@ func TestImportLocalData_VaccinationExtrasAndCompletion(t *testing.T) {
 		"vaccinations": []map[string]any{
 			{
 				"local_id": "vac-active", "pet_local_id": "local-cat", "name": "Rabies", "administered_date": "2024-01-01",
-				"next_date": futureDate(30), "next_time": "10:00", "add_reminder_on_next": true,
+				"next_date": futureDate(30), "next_reminder_time": "10:00", "add_reminder_on_next": true,
 				"next_reminder_plan_local_id":   "plan-main",
 				"extra_reminder_plan_local_ids": []string{"plan-extra-2", "plan-extra-1"},
 			},
@@ -499,7 +508,7 @@ func TestImportLocalData_VaccinationExtrasAndCompletion(t *testing.T) {
 
 	// Сначала вакцинации с ближайшей next_date, затем без неё.
 	require.Equal(t, activeID, items[0].ID)
-	require.Equal(t, "10:00", *items[0].NextTime)
+	require.Equal(t, "10:00", *items[0].NextReminderTime)
 	require.NotNil(t, items[0].NextPlanID)
 	require.Len(t, items[0].ExtraReminders, 2)
 	require.Equal(t, futureDate(10), items[0].ExtraReminders[0].Date)
@@ -509,6 +518,8 @@ func TestImportLocalData_VaccinationExtrasAndCompletion(t *testing.T) {
 	require.Nil(t, items[1].NextDate)
 	require.NotNil(t, items[1].CompletedAt)
 	require.Equal(t, "2024-03-01T08:00:00Z", *items[1].CompletedAt)
+	require.NotNil(t, items[1].CompletedOn)
+	require.Equal(t, "2024-03-01", *items[1].CompletedOn)
 	require.Empty(t, items[1].ExtraReminders)
 }
 
@@ -531,8 +542,8 @@ func TestImportLocalData_VaccinationExtrasRejected(t *testing.T) {
 		return v
 	}
 	cases := map[string]map[string]any{
-		"extra без next_date":     vaccination(map[string]any{"extra_reminder_plan_local_ids": []string{"plan-1"}}),
-		"next_time без next_date": vaccination(map[string]any{"next_time": "10:00"}),
+		"extra без next_date":           vaccination(map[string]any{"extra_reminder_plan_local_ids": []string{"plan-1"}}),
+		"completed_on без completed_at": vaccination(map[string]any{"completed_on": "2024-03-01"}),
 		"completed_at с next_date": vaccination(map[string]any{
 			"next_date": futureDate(30), "completed_at": "2024-03-01T08:00:00Z",
 		}),
@@ -601,7 +612,7 @@ func TestVaccinationExtras_PlanSourceInDayListAndLinkedRules(t *testing.T) {
 }
 
 // GET /reminders/upcoming отдаёт value настроек: у дополнительных напоминаний
-// вакцинации есть name и vaccination_at (момент вакцинации), у основного —
+// вакцинации есть name и vaccination_date (дата следующей вакцинации), у основного —
 // только name.
 func TestVaccinationExtras_UpcomingRemindersValue(t *testing.T) {
 	resetDB(t)
@@ -615,9 +626,10 @@ func TestVaccinationExtras_UpcomingRemindersValue(t *testing.T) {
 		Items []struct {
 			Type  string `json:"type"`
 			Value struct {
-				Name          string  `json:"name"`
-				VaccinationAt *string `json:"vaccination_at"`
+				Name            string  `json:"name"`
+				VaccinationDate *string `json:"vaccination_date"`
 			} `json:"value"`
+			RepeatIndex int `json:"repeat_index"`
 		} `json:"items"`
 	}
 	resp.decode(t, &body)
@@ -627,12 +639,13 @@ func TestVaccinationExtras_UpcomingRemindersValue(t *testing.T) {
 	for _, it := range body.Items[:2] {
 		require.Equal(t, "vaccination", it.Type)
 		require.Equal(t, "Rabies", it.Value.Name)
-		require.NotNil(t, it.Value.VaccinationAt)
-		require.Equal(t, futureDate(30)+"T10:00:00Z", *it.Value.VaccinationAt)
+		require.NotNil(t, it.Value.VaccinationDate)
+		require.Equal(t, futureDate(30), *it.Value.VaccinationDate)
+		require.Equal(t, 0, it.RepeatIndex)
 	}
 	require.Equal(t, "vaccination", body.Items[2].Type)
 	require.Equal(t, "Rabies", body.Items[2].Value.Name)
-	require.Nil(t, body.Items[2].Value.VaccinationAt)
+	require.Nil(t, body.Items[2].Value.VaccinationDate)
 }
 
 // Миграция 000030: настройки source=vaccination, чей id не равен

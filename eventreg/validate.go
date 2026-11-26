@@ -126,6 +126,15 @@ func validateField(eventType string, field Field, raw json.RawMessage) string {
 			return fmt.Sprintf("Поле value.%s для type=%s должно быть моментом времени в формате RFC3339", field.Name, eventType)
 		}
 		return ""
+	case FieldDate:
+		var text string
+		if err := json.Unmarshal(raw, &text); err != nil {
+			return fmt.Sprintf("Поле value.%s для type=%s должно быть строкой", field.Name, eventType)
+		}
+		if _, err := time.Parse("2006-01-02", text); err != nil {
+			return fmt.Sprintf("Поле value.%s для type=%s должно быть датой в формате YYYY-MM-DD", field.Name, eventType)
+		}
+		return ""
 	case FieldEnum:
 		var text string
 		if err := json.Unmarshal(raw, &text); err != nil {

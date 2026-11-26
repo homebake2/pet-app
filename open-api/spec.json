@@ -2606,7 +2606,7 @@
       },
       "post": {
         "summary": "/pet/{id}/vaccinations",
-        "description": "Создание прививки для питомца. Дополнительно создаёт до 5 дополнительных напоминаний (extra_reminders; только при next_date). Если skip_administered_event=true — факт на дату введения не создаётся. Иначе всегда создаёт факт type=vaccination (value = {name}) на дату введения (administered_date + administered_time) и, при add_reminder_on_next, напоминание на дату следующей прививки (next_date + next_time) с тем же типом и value. Заголовок Idempotency-Key: повторная отправка с тем же ключом для того же питомца возвращает 201 с id ранее созданной записи, новая запись не создаётся. Даты и время суток (administered_time, next_time) трактуются как местное время часового пояса tz (обязательный параметр).",
+        "description": "Создание прививки для питомца. Дополнительно создаёт до 5 дополнительных напоминаний (extra_reminders; только при next_date). Если skip_administered_event=true — факт на дату введения не создаётся. Иначе всегда создаёт факт type=vaccination (value = {name}) на дату введения: с временем (administered_date + administered_time) либо, если время не указано, без времени (has_time=false). При add_reminder_on_next создаёт напоминание на next_date в next_reminder_time (по умолчанию 09:00), опционально с повтором next_reminder_repeat. previous_vaccination_id связывает с предыдущей вакцинацией и завершает её. Заголовок Idempotency-Key: повторная отправка с тем же ключом для того же питомца возвращает 201 с id ранее созданной записи. Даты и время (administered_time, next_reminder_time) — местное время часового пояса tz (обязательный параметр).",
         "tags": [
           "vaccination-controller"
         ],
@@ -2678,6 +2678,16 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "Conflict: у указанной предыдущей вакцинации уже есть продолжение",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetErrorResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -2739,7 +2749,7 @@
       },
       "patch": {
         "summary": "/vaccinations/{id}",
-        "description": "Частичное обновление прививки — обновляются только переданные поля. Факт на дату введения есть всегда: при изменении administered_date/administered_time/подписи существующий факт обновляется на месте, а если факта нет или он удалён и переданы administered_date либо administered_time — создаётся новый. add_reminder_on_next=true обновляет настройки напоминания либо создаёт их, если настроек нет; =false жёстко удаляет настройки и очищает next_plan_id. Если флаг не передан, но изменилась next_date/next_time, существующее напоминание переносится на новый момент. next_date=null (или пустая строка) очищает дату и жёстко удаляет настройки напоминания на неё. Даты и время суток (administered_time, next_time) трактуются как местное время часового пояса tz (обязательный параметр).",
+        "description": "Частичное обновление прививки — обновляются только переданные поля. Факт на дату введения есть всегда: при изменении administered_date/administered_time/подписи существующий факт обновляется на месте, а если факта нет или он удалён и переданы administered_date либо administered_time — создаётся новый. add_reminder_on_next=true обновляет настройки напоминания либо создаёт их; =false жёстко удаляет и очищает next_plan_id. Если флаг не передан, но изменились next_date/next_reminder_time, напоминание переносится. next_date=null очищает дату и удаляет напоминания. shift_extra_reminders при смене next_date сдвигает дополнительные напоминания (для «Отложить»). previous_vaccination_id задаёт связанную вакцину. Даты и время — местное время часового пояса tz (обязательный параметр).",
         "tags": [
           "vaccination-controller"
         ],
@@ -2801,6 +2811,16 @@
           },
           "404": {
             "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict: у указанной предыдущей вакцинации уже есть продолжение",
             "content": {
               "application/json": {
                 "schema": {
@@ -4668,7 +4688,7 @@
       ],
       "post": {
         "summary": "/reminders/{id}/complete",
-        "description": "Закрывает прошедшее напоминание: done=true создаёт факт (event) с данными настроек и date=remind_at, done=false закрывает без факта. Будущее напоминание — 409. Повтор для закрытого как done/skipped, пока настройки существуют, возвращает 200 с тем же fact_event_id; если настроек уже нет — 404.",
+        "description": "Закрывает прошедшее напоминание: done=true создаёт факт (event) с данными настроек и date=remind_at (либо performed_date/performed_time, если переданы; без performed_time факт без времени), done=false закрывает без факта. Для напоминания на следующую вакцинацию дополнительно завершает вакцинацию (completed_at, completed_on). Будущее напоминание — 409. Повтор для закрытого как done/skipped, пока настройки существуют, возвращает 200 с тем же fact_event_id; если настроек уже нет — 404.",
         "tags": [
           "reminder-controller"
         ],
@@ -6207,6 +6227,187 @@
           "$ref": "#/components/parameters/AppVersion"
         }
       ]
+    },
+    "/vaccinations/bulk": {
+      "post": {
+        "summary": "/vaccinations/bulk",
+        "description": "Массовое создание: одна и та же вакцинация для нескольких питомцев (pet_ids, 1–10). Создаются независимые записи, по одной на питомца (у каждой свой факт, напоминания, статус и завершение). Запрос атомарный: ошибка по любому питомцу отклоняет его целиком. Один Idempotency-Key записывается в строку каждого питомца. Доступ проверяется по всему набору: 404 приоритетнее 403. Файлы и поля skip_administered_event/previous_vaccination_id не принимаются.",
+        "tags": [
+          "vaccination-controller"
+        ],
+        "operationId": "post-vaccination-bulk",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/ScheduleTimeZone"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateVaccinationBulkRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VaccinationBulkResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden: роль view хотя бы у одного питомца набора",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found: любой питомец набора не найден, чужой или мягко удалён",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/vaccinations/{id}/complete": {
+      "parameters": [
+        {
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": "id",
+          "in": "path",
+          "required": true
+        },
+        {
+          "$ref": "#/components/parameters/AppVersion"
+        }
+      ],
+      "post": {
+        "summary": "/vaccinations/{id}/complete",
+        "description": "Отметить следующую вакцинацию выполненной, не заходя в календарь. Вакцинация должна быть активной (не завершена, next_date задана) — иначе 409. В одной транзакции создаётся факт type=vaccination на performed_date(+performed_time), жёстко удаляются настройки напоминания на следующую дату и все дополнительные напоминания, очищается next_date, записываются completed_at (сейчас) и completed_on (= performed_date). Дата/момент в будущем — 400.",
+        "tags": [
+          "vaccination-controller"
+        ],
+        "operationId": "post-vaccination-complete",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ScheduleTimeZone"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompleteVaccinationRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompleteVaccinationResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden: доступ к питомцу есть, но роли недостаточно для операции",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict: вакцинация уже завершена либо не имеет next_date",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -6479,6 +6680,11 @@
             ],
             "nullable": true,
             "description": "Автор записи; null, если питомцем пользуется один человек."
+          },
+          "has_time": {
+            "type": "boolean",
+            "default": true,
+            "description": "false — событие без времени: date содержит календарную дату как YYYY-MM-DDT00:00:00Z, время не показывается, календарный день не зависит от часового пояса."
           }
         }
       },
@@ -7938,6 +8144,11 @@
             "x-stoplight": {
               "id": "5z8g4fgn6axfr"
             }
+          },
+          "has_time": {
+            "type": "boolean",
+            "default": true,
+            "description": "false — событие без времени (date обязана быть календарной датой YYYY-MM-DDT00:00:00Z). Для POST /events поле не принимается."
           }
         }
       },
@@ -8400,11 +8611,6 @@
             "maxLength": 50,
             "description": "Краткое обозначение события (type=other); подробности — в notes."
           },
-          "vaccination_at": {
-            "type": "string",
-            "format": "date-time",
-            "description": "Момент вакцинации (type=vaccination, опционально): задан у дополнительных напоминаний вакцинации, поддерживается сервером при изменении даты следующей вакцинации; у фактов и напоминания на следующую вакцинацию отсутствует. Клиентом не задаётся."
-          },
           "count": {
             "type": "integer",
             "minimum": 1,
@@ -8446,6 +8652,11 @@
             "minimum": 0,
             "maximum": 10000000,
             "description": "Цена покупки (type=purchase); валюта не хранится."
+          },
+          "vaccination_date": {
+            "type": "string",
+            "format": "date",
+            "description": "Дата следующей вакцинации (type=vaccination, опционально): задана у дополнительных напоминаний вакцинации, поддерживается сервером при изменении next_date; у фактов и напоминания на следующую вакцинацию отсутствует. Клиентом не задаётся."
           }
         }
       },
@@ -8906,9 +9117,9 @@
           "pet_id",
           "name",
           "administered_date",
-          "administered_time",
           "files_count",
-          "author"
+          "author",
+          "has_successor"
         ],
         "properties": {
           "id": {
@@ -8930,7 +9141,8 @@
           "administered_time": {
             "type": "string",
             "format": "time",
-            "description": "Время суток введения (HH:MM), местное время часового пояса запроса создания/редактирования. Хранится в вакцинации; по умолчанию 00:00."
+            "nullable": true,
+            "description": "Время суток введения (HH:MM), местное время часового пояса запроса создания/редактирования. null/отсутствует — время не указано (факт в календаре без времени)."
           },
           "next_date": {
             "type": "string",
@@ -8953,17 +9165,11 @@
             "nullable": true,
             "description": "id настроек напоминания на дату следующей прививки; null, если напоминание не создавалось либо его настроек уже нет (напоминание удалено или отмечено в календаре)."
           },
-          "next_time": {
-            "type": "string",
-            "format": "time",
-            "nullable": true,
-            "description": "Время суток следующей вакцинации (HH:MM). Задано, только когда задан next_date; null иначе."
-          },
           "completed_at": {
             "type": "string",
             "format": "date-time",
             "nullable": true,
-            "description": "Момент завершения вакцинации — отметка «выполнено» напоминания на следующую вакцинацию. У завершённой вакцинации next_date отсутствует, дополнительные напоминания удалены. null, если вакцинация не завершена."
+            "description": "Момент завершения вакцинации (системное время): отметка «выполнено» напоминания на следующую вакцинацию, отметка в Ветпаспорте (POST /vaccinations/{id}/complete) либо связывание с новой вакцинацией. У завершённой вакцинации next_date отсутствует, дополнительные напоминания удалены. null, если вакцинация не завершена."
           },
           "extra_reminders": {
             "type": "array",
@@ -8981,6 +9187,62 @@
             ],
             "nullable": true,
             "description": "Автор записи; null, если питомцем пользуется один человек."
+          },
+          "next_reminder_time": {
+            "type": "string",
+            "format": "time",
+            "nullable": true,
+            "description": "Время суток напоминания на следующую вакцинацию (HH:MM); задано, только когда задан next_plan_id."
+          },
+          "next_reminder_repeat": {
+            "$ref": "#/components/schemas/VaccinationReminderRepeatEnum",
+            "description": "Повтор напоминания на следующую вакцинацию; none, если напоминания нет."
+          },
+          "completed_on": {
+            "type": "string",
+            "format": "date",
+            "nullable": true,
+            "description": "Дата фактического выполнения следующей дозы; задана тогда и только тогда, когда задан completed_at."
+          },
+          "previous_vaccination_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "description": "Вакцинация этого же питомца, продолжением которой является эта; null, если связи нет либо предыдущая мягко удалена."
+          },
+          "has_successor": {
+            "type": "boolean",
+            "description": "true, если существует неудалённая вакцинация, у которой previous_vaccination_id равен id этой записи."
+          },
+          "manufacturer": {
+            "type": "string",
+            "maxLength": 100,
+            "nullable": true,
+            "description": "Производитель вакцины."
+          },
+          "batch_number": {
+            "type": "string",
+            "maxLength": 50,
+            "nullable": true,
+            "description": "Серия вакцины."
+          },
+          "batch_expires_on": {
+            "type": "string",
+            "format": "date",
+            "nullable": true,
+            "description": "Срок годности серии."
+          },
+          "clinic": {
+            "type": "string",
+            "maxLength": 100,
+            "nullable": true,
+            "description": "Клиника."
+          },
+          "veterinarian": {
+            "type": "string",
+            "maxLength": 100,
+            "nullable": true,
+            "description": "Врач."
           }
         }
       },
@@ -9031,7 +9293,7 @@
           "time": {
             "type": "string",
             "format": "time",
-            "description": "Время суток напоминания (HH:MM[:SS]). Момент date+time (местное время часового пояса tz) обязан быть строго в будущем (для создаваемых и изменяемых элементов), не позже момента следующей вакцинации (next_date+next_time) и отличаться от моментов других напоминаний вакцинации — иначе 400."
+            "description": "Время суток напоминания (HH:MM[:SS]). Момент date+time (местное время часового пояса tz) обязан быть строго в будущем (для создаваемых и изменяемых элементов), дата не позже next_date и момент отличается от моментов других напоминаний вакцинации — иначе 400."
           }
         }
       },
@@ -9060,22 +9322,16 @@
             "type": "string",
             "format": "time",
             "nullable": true,
-            "description": "Время суток введения (administered_date); если не передано — 00:00. Сохраняется в вакцинации и задаёт время факта на дату введения. Момент факта не может быть позднее текущего — иначе 400. Трактуется как местное время часового пояса из обязательного query-параметра tz."
-          },
-          "next_time": {
-            "type": "string",
-            "format": "time",
-            "nullable": true,
-            "description": "Время суток следующей вакцинации и напоминания на next_date; если не передано — 00:00. Сохраняется в вакцинации (только вместе с next_date; без next_date игнорируется). Трактуется как местное время часового пояса из обязательного query-параметра tz."
+            "description": "Время суток введения (HH:MM[:SS]); если не передано — время не указано (administered_time остаётся пустым, факт создаётся без времени). Момент факта не может быть позднее текущего, без времени — дата не позднее текущей даты в поясе tz; иначе 400. Трактуется как местное время часового пояса из обязательного query-параметра tz."
           },
           "add_reminder_on_next": {
             "type": "boolean",
-            "description": "Если true и передан next_date — сервер дополнительно создаёт напоминание на дату next_date (настройки с source=vaccination и одним напоминанием). Момент напоминания обязан быть строго в будущем — иначе 400."
+            "description": "Если true и передан next_date — сервер дополнительно создаёт напоминание на дату next_date (настройки с source=vaccination и одним напоминанием; время — next_reminder_time, по умолчанию 09:00). Момент напоминания обязан быть строго в будущем — иначе 400."
           },
           "extra_reminders": {
             "type": "array",
             "maxItems": 5,
-            "description": "Дополнительные напоминания вакцинации (до 5); каждое создаётся отдельными разовыми настройками напоминания с source=vaccination_extra независимо от add_reminder_on_next. Допускается только при заданном next_date — иначе 400. Моменты не совпадают между собой и с напоминанием на next_date.",
+            "description": "Дополнительные напоминания вакцинации (до 5); каждое создаётся отдельными разовыми настройками напоминания с source=vaccination_extra независимо от add_reminder_on_next. Допускается только при заданном next_date — иначе 400. Моменты не совпадают между собой и с напоминанием на next_date; дата каждого не позже next_date.",
             "items": {
               "$ref": "#/components/schemas/VaccinationExtraReminderRequest"
             }
@@ -9084,6 +9340,52 @@
             "type": "boolean",
             "default": false,
             "description": "true — факт на дату введения не создаётся, administered_event_id остаётся пустым. Используется, когда вакцинация вносится после отметки «выполнено» напоминания на предыдущую вакцинацию, чей факт уже есть в календаре."
+          },
+          "next_reminder_time": {
+            "type": "string",
+            "format": "time",
+            "nullable": true,
+            "description": "Время суток напоминания на next_date (HH:MM[:SS]); если не передано — 09:00. Игнорируется, если напоминание не создаётся. Трактуется как местное время часового пояса tz."
+          },
+          "next_reminder_repeat": {
+            "$ref": "#/components/schemas/VaccinationReminderRepeatEnum",
+            "description": "Повтор напоминания на следующую дату (по умолчанию none). Значение, отличное от none, допустимо, только когда напоминание на следующую дату создаётся этим запросом — иначе 400."
+          },
+          "previous_vaccination_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "description": "Связанная вакцина — предыдущая вакцинация этого же питомца. Если она не завершена, она завершается (удаляются её напоминания, очищается next_date). 404 — не найдена; 400 — другой питомец; 409 — у неё уже есть продолжение."
+          },
+          "manufacturer": {
+            "type": "string",
+            "maxLength": 100,
+            "nullable": true,
+            "description": "Производитель вакцины."
+          },
+          "batch_number": {
+            "type": "string",
+            "maxLength": 50,
+            "nullable": true,
+            "description": "Серия вакцины."
+          },
+          "batch_expires_on": {
+            "type": "string",
+            "format": "date",
+            "nullable": true,
+            "description": "Срок годности серии."
+          },
+          "clinic": {
+            "type": "string",
+            "maxLength": 100,
+            "nullable": true,
+            "description": "Клиника."
+          },
+          "veterinarian": {
+            "type": "string",
+            "maxLength": 100,
+            "nullable": true,
+            "description": "Врач."
           }
         }
       },
@@ -9103,31 +9405,76 @@
             "type": "string",
             "format": "date",
             "nullable": true,
-            "description": "null (или пустая строка) очищает дату следующей вакцинации и next_time, жёстко удаляет настройки напоминания на неё и все дополнительные напоминания (непустой extra_reminders вместе с null — 400). Если вакцинация была завершена (completed_at), заданная next_date снова делает её активной (completed_at очищается)."
+            "description": "null (или пустая строка) очищает дату следующей вакцинации, жёстко удаляет настройки напоминания на неё и все дополнительные напоминания (непустой extra_reminders вместе с null — 400). Если вакцинация была завершена (completed_at), заданная next_date снова делает её активной (completed_at и completed_on очищаются)."
           },
           "administered_time": {
             "type": "string",
             "format": "time",
             "nullable": true,
-            "description": "Время суток введения. Если не передано — сохраняется прежнее значение (и прежнее время факта). Переданное значение обновляет administered_time вакцинации и время факта. Момент факта не может быть позднее текущего — иначе 400. Трактуется как местное время часового пояса из обязательного query-параметра tz."
-          },
-          "next_time": {
-            "type": "string",
-            "format": "time",
-            "nullable": true,
-            "description": "Время суток следующей вакцинации и напоминания на next_date. Если не передано — сохраняется прежнее время (при переданной только next_date). Обновляет сохранённое next_time и переносит существующее напоминание на следующую дату. Трактуется как местное время часового пояса из обязательного query-параметра tz."
+            "description": "Время суток введения. Не передано — сохраняется прежнее значение. null — время не указано (факт без времени). Переданное значение обновляет administered_time вакцинации и время факта. Трактуется как местное время часового пояса tz."
           },
           "extra_reminders": {
             "type": "array",
             "maxItems": 5,
-            "description": "Если передан — полный итоговый набор дополнительных напоминаний: элемент с plan_id обновляется на месте, без plan_id — создаётся, отсутствующие в списке существующие — жёстко удаляются; пустой массив удаляет все. Если не передан — не меняются. Допускается только при заданной итоговой next_date — иначе 400. Моменты не позже next_date+next_time.",
+            "description": "Если передан — полный итоговый набор дополнительных напоминаний: элемент с plan_id обновляется на месте, без plan_id — создаётся, отсутствующие в списке существующие — жёстко удаляются; пустой массив удаляет все. Если не передан — не меняются. Допускается только при заданной итоговой next_date — иначе 400. Дата каждого не позже next_date.",
             "items": {
               "$ref": "#/components/schemas/VaccinationExtraReminderRequest"
             }
           },
           "add_reminder_on_next": {
             "type": "boolean",
-            "description": "true — обновить существующее напоминание на next_date (при изменении next_date/next_time настройки переносятся на новый момент) либо создать его, если настроек нет/они удалены (без next_date напоминание не создаётся); false — жёстко удалить настройки напоминания. Новый момент обязан быть строго в будущем — иначе 400."
+            "description": "true — обновить существующее напоминание на next_date (при изменении next_date/next_reminder_time настройки переносятся на новый момент) либо создать его, если настроек нет/они удалены (без next_date напоминание не создаётся); false — жёстко удалить настройки напоминания. Новый момент обязан быть строго в будущем — иначе 400."
+          },
+          "next_reminder_time": {
+            "type": "string",
+            "format": "time",
+            "nullable": true,
+            "description": "Время суток напоминания на next_date. Обновляет время существующего напоминания (переносит его) либо задаёт время создаваемого. Если не передано при переданной только next_date — время сохраняется."
+          },
+          "next_reminder_repeat": {
+            "$ref": "#/components/schemas/VaccinationReminderRepeatEnum",
+            "description": "Повтор напоминания на следующую дату (none снимает). Значение, отличное от none, допустимо, только когда напоминание на следующую дату существует либо создаётся этим запросом — иначе 400."
+          },
+          "shift_extra_reminders": {
+            "type": "boolean",
+            "default": false,
+            "description": "Допустимо только вместе со сменой next_date на другое непустое значение и без extra_reminders — иначе 400. true — каждое дополнительное напоминание переносится на столько же календарных дней, на сколько сдвинулась next_date; напоминание, чей новый момент не строго в будущем, удаляется. false — дополнительные напоминания не меняются (используется для «Отложить»)."
+          },
+          "previous_vaccination_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "description": "Задаёт или меняет связанную вакцину (правила — как при создании; цикл — 400); null снимает связь без последствий для ранее завершённой предыдущей вакцинации."
+          },
+          "manufacturer": {
+            "type": "string",
+            "maxLength": 100,
+            "nullable": true,
+            "description": "Производитель вакцины."
+          },
+          "batch_number": {
+            "type": "string",
+            "maxLength": 50,
+            "nullable": true,
+            "description": "Серия вакцины."
+          },
+          "batch_expires_on": {
+            "type": "string",
+            "format": "date",
+            "nullable": true,
+            "description": "Срок годности серии."
+          },
+          "clinic": {
+            "type": "string",
+            "maxLength": 100,
+            "nullable": true,
+            "description": "Клиника."
+          },
+          "veterinarian": {
+            "type": "string",
+            "maxLength": 100,
+            "nullable": true,
+            "description": "Врач."
           }
         }
       },
@@ -9970,17 +10317,11 @@
             "nullable": true,
             "description": "local_id настроек напоминания из reminder_plans[] этого же запроса; после импорта сервер свяжет их с полем next_plan_id прививки и запишет настройкам source=vaccination."
           },
-          "next_time": {
-            "type": "string",
-            "format": "time",
-            "nullable": true,
-            "description": "Время суток следующей вакцинации (HH:MM); допускается только при заданной next_date."
-          },
           "administered_time": {
             "type": "string",
             "format": "time",
             "nullable": true,
-            "description": "Время суток введения (HH:MM); если не передано — 00:00."
+            "description": "Время суток введения (HH:MM); если не передано — время введения не указано."
           },
           "completed_at": {
             "type": "string",
@@ -9996,6 +10337,47 @@
             "items": {
               "type": "string"
             }
+          },
+          "completed_on": {
+            "type": "string",
+            "format": "date",
+            "nullable": true,
+            "description": "Дата фактического выполнения; передаётся вместе с completed_at и только с ним."
+          },
+          "previous_vaccination_local_id": {
+            "type": "string",
+            "nullable": true,
+            "description": "local_id другой вакцинации того же питомца из vaccinations[] этого же запроса (не на себя, без циклов, не более одного продолжения на вакцинацию)."
+          },
+          "manufacturer": {
+            "type": "string",
+            "maxLength": 100,
+            "nullable": true,
+            "description": "Производитель вакцины."
+          },
+          "batch_number": {
+            "type": "string",
+            "maxLength": 50,
+            "nullable": true,
+            "description": "Серия вакцины."
+          },
+          "batch_expires_on": {
+            "type": "string",
+            "format": "date",
+            "nullable": true,
+            "description": "Срок годности серии."
+          },
+          "clinic": {
+            "type": "string",
+            "maxLength": 100,
+            "nullable": true,
+            "description": "Клиника."
+          },
+          "veterinarian": {
+            "type": "string",
+            "maxLength": 100,
+            "nullable": true,
+            "description": "Врач."
           }
         }
       },
@@ -10358,6 +10740,11 @@
             ],
             "nullable": true,
             "description": "Автор записи; null, если питомцем пользуется один человек."
+          },
+          "has_time": {
+            "type": "boolean",
+            "default": true,
+            "description": "false — событие без времени: date содержит календарную дату как YYYY-MM-DDT00:00:00Z, время не показывается, календарный день не зависит от часового пояса."
           }
         }
       },
@@ -10861,6 +11248,18 @@
           "done": {
             "type": "boolean",
             "description": "true — «выполнено» (создаётся факт), false — «не выполнено»."
+          },
+          "performed_date": {
+            "type": "string",
+            "format": "date",
+            "nullable": true,
+            "description": "Дата фактического выполнения (только при done=true, иначе 400). Трактуется в часовом поясе настроек. Без неё датой факта служит remind_at."
+          },
+          "performed_time": {
+            "type": "string",
+            "format": "time",
+            "nullable": true,
+            "description": "Время фактического выполнения (HH:MM[:SS]); требует performed_date (иначе 400). С performed_date без performed_time факт создаётся без времени (has_time=false). Момент (без времени — дата) не позднее текущего — иначе 400."
           }
         }
       },
@@ -10914,7 +11313,8 @@
           "remind_at",
           "pets",
           "type",
-          "value"
+          "value",
+          "repeat_index"
         ],
         "properties": {
           "id": {
@@ -10943,7 +11343,13 @@
           },
           "value": {
             "$ref": "#/components/schemas/EventValue",
-            "description": "Значение напоминания (value настроек): по нему клиент собирает текст локального уведомления, например название вакцины и момент вакцинации."
+            "description": "Значение напоминания (value настроек): по нему клиент собирает текст локального уведомления, например название вакцины и дату следующей вакцинации."
+          },
+          "repeat_index": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 14,
+            "description": "0 — само напоминание; 1…14 — его повтор (id и plan_id те же, remind_at — момент повтора). Повторы существуют, пока напоминание на следующую вакцинацию с повтором не закрыто."
           }
         }
       },
@@ -11191,6 +11597,13 @@
             "items": {
               "$ref": "#/components/schemas/ImportReminder"
             }
+          },
+          "repeat_interval_days": {
+            "type": "integer",
+            "nullable": true,
+            "minimum": 1,
+            "maximum": 3,
+            "description": "Повтор напоминания (1, 2 или 3 дня); допускается только у настроек, на которые ссылается next_reminder_plan_local_id вакцинации."
           }
         }
       },
@@ -11814,6 +12227,188 @@
           "access": {
             "$ref": "#/components/schemas/PetAccessInvitePreviewResponse",
             "nullable": true
+          }
+        }
+      },
+      "VaccinationReminderRepeatEnum": {
+        "title": "VaccinationReminderRepeatEnum",
+        "type": "string",
+        "enum": [
+          "none",
+          "daily",
+          "every_2_days",
+          "every_3_days"
+        ],
+        "description": "Повтор напоминания на следующую вакцинацию, пока оно не закрыто (до 14 повторов): none — без повтора, daily — каждый день, every_2_days — через день, every_3_days — раз в три дня. Повторы приходят как дополнительные локальные уведомления (GET /reminders/upcoming, repeat_index > 0) и в календаре не показываются."
+      },
+      "CreateVaccinationBulkRequest": {
+        "title": "CreateVaccinationBulkRequest",
+        "type": "object",
+        "required": [
+          "pet_ids",
+          "name",
+          "administered_date"
+        ],
+        "properties": {
+          "pet_ids": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 10,
+            "uniqueItems": true,
+            "description": "Питомцы, для каждого из которых создаётся независимая вакцинация (от 1 до 10 различных). Нужна роль owner/full у каждого.",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 100
+          },
+          "administered_date": {
+            "type": "string",
+            "format": "date"
+          },
+          "next_date": {
+            "type": "string",
+            "format": "date",
+            "nullable": true
+          },
+          "administered_time": {
+            "type": "string",
+            "format": "time",
+            "nullable": true,
+            "description": "Время суток введения (HH:MM[:SS]); если не передано — время не указано (administered_time остаётся пустым, факт создаётся без времени). Момент факта не может быть позднее текущего, без времени — дата не позднее текущей даты в поясе tz; иначе 400. Трактуется как местное время часового пояса из обязательного query-параметра tz."
+          },
+          "add_reminder_on_next": {
+            "type": "boolean",
+            "description": "Если true и передан next_date — сервер дополнительно создаёт напоминание на дату next_date (настройки с source=vaccination и одним напоминанием; время — next_reminder_time, по умолчанию 09:00). Момент напоминания обязан быть строго в будущем — иначе 400."
+          },
+          "extra_reminders": {
+            "type": "array",
+            "maxItems": 5,
+            "description": "Дополнительные напоминания вакцинации (до 5); каждое создаётся отдельными разовыми настройками напоминания с source=vaccination_extra независимо от add_reminder_on_next. Допускается только при заданном next_date — иначе 400. Моменты не совпадают между собой и с напоминанием на next_date; дата каждого не позже next_date.",
+            "items": {
+              "$ref": "#/components/schemas/VaccinationExtraReminderRequest"
+            }
+          },
+          "next_reminder_time": {
+            "type": "string",
+            "format": "time",
+            "nullable": true,
+            "description": "Время суток напоминания на next_date (HH:MM[:SS]); если не передано — 09:00. Игнорируется, если напоминание не создаётся. Трактуется как местное время часового пояса tz."
+          },
+          "next_reminder_repeat": {
+            "$ref": "#/components/schemas/VaccinationReminderRepeatEnum",
+            "description": "Повтор напоминания на следующую дату (по умолчанию none). Значение, отличное от none, допустимо, только когда напоминание на следующую дату создаётся этим запросом — иначе 400."
+          },
+          "manufacturer": {
+            "type": "string",
+            "maxLength": 100,
+            "nullable": true,
+            "description": "Производитель вакцины."
+          },
+          "batch_number": {
+            "type": "string",
+            "maxLength": 50,
+            "nullable": true,
+            "description": "Серия вакцины."
+          },
+          "batch_expires_on": {
+            "type": "string",
+            "format": "date",
+            "nullable": true,
+            "description": "Срок годности серии."
+          },
+          "clinic": {
+            "type": "string",
+            "maxLength": 100,
+            "nullable": true,
+            "description": "Клиника."
+          },
+          "veterinarian": {
+            "type": "string",
+            "maxLength": 100,
+            "nullable": true,
+            "description": "Врач."
+          }
+        }
+      },
+      "VaccinationBulkItemResponse": {
+        "title": "VaccinationBulkItemResponse",
+        "type": "object",
+        "required": [
+          "pet_id",
+          "id"
+        ],
+        "properties": {
+          "pet_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "administered_event_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          },
+          "next_plan_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          }
+        }
+      },
+      "VaccinationBulkResponse": {
+        "title": "VaccinationBulkResponse",
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VaccinationBulkItemResponse"
+            },
+            "description": "Созданные записи в порядке pet_ids. При повторе с тем же Idempotency-Key в элементах только pet_id и id."
+          }
+        }
+      },
+      "CompleteVaccinationRequest": {
+        "title": "CompleteVaccinationRequest",
+        "type": "object",
+        "required": [
+          "performed_date"
+        ],
+        "properties": {
+          "performed_date": {
+            "type": "string",
+            "format": "date",
+            "description": "Дата фактического выполнения следующей вакцинации; не позже текущей даты в поясе tz."
+          },
+          "performed_time": {
+            "type": "string",
+            "format": "time",
+            "nullable": true,
+            "description": "Время выполнения (HH:MM[:SS]); не передано — время не указано (факт без времени). Момент не позднее текущего."
+          }
+        }
+      },
+      "CompleteVaccinationResponse": {
+        "title": "CompleteVaccinationResponse",
+        "type": "object",
+        "required": [
+          "fact_event_id"
+        ],
+        "properties": {
+          "fact_event_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Id созданного факта выполнения."
           }
         }
       }

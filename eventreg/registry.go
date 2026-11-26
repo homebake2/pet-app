@@ -41,6 +41,8 @@ const (
 	FieldEnum
 	// FieldDateTime — строка с моментом времени в формате RFC3339.
 	FieldDateTime
+	// FieldDate — строка с календарной датой в формате YYYY-MM-DD.
+	FieldDate
 )
 
 // Field описывает одно поле объекта value: тип, обязательность и границы.
@@ -573,9 +575,9 @@ var specs = []TypeSpec{
 		ValueKind:          KindLabel,
 		Fields: []Field{
 			{Name: "name", Type: FieldString, Required: true, MinLen: 1, MaxLen: 100},
-			// vaccination_at задаётся только у дополнительных напоминаний;
-			// сервер поддерживает его актуальным.
-			{Name: "vaccination_at", Type: FieldDateTime},
+			// vaccination_date (дата следующей вакцинации) задаётся только у
+			// дополнительных напоминаний; сервер поддерживает её актуальной.
+			{Name: "vaccination_date", Type: FieldDate},
 		},
 		// vaccination — применим ко всем видам справочника (ApplicableSpecies: nil).
 	},

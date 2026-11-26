@@ -99,6 +99,9 @@ type ReminderPlanDB struct {
 	EndDate   sql.NullTime
 	TZ        string
 	CreatedAt time.Time
+	// RepeatIntervalDays — повтор напоминания на следующую вакцинацию (1, 2
+	// или 3 дня); только у source = vaccination.
+	RepeatIntervalDays sql.NullInt64
 }
 
 // ReminderDB — строка reminder (один момент расписания).
@@ -153,6 +156,10 @@ type UpdateReminderPlanRequest struct {
 	Times         *[]string             `json:"times,omitempty"`
 	StartDate     *string               `json:"start_date,omitempty"`
 	EndDate       OptionalField[string] `json:"end_date,omitzero"`
+	// RepeatIntervalDays/Repeat не принимаются: повтор напоминания вакцинации
+	// меняется только записью вакцинации (поля нужны, чтобы отклонить их 400).
+	RepeatIntervalDays *json.RawMessage `json:"repeat_interval_days,omitempty"`
+	Repeat             *json.RawMessage `json:"repeat,omitempty"`
 	// ReminderID — напоминание настроек, открытое на клиенте; само по себе не
 	// считается полем обновления.
 	ReminderID *string `json:"reminder_id,omitempty"`
@@ -226,6 +233,11 @@ type ReminderResponse struct {
 // CompleteReminderRequest — тело запроса POST /reminders/{id}/complete.
 type CompleteReminderRequest struct {
 	Done *bool `json:"done"`
+	// PerformedDate/PerformedTime — дата и время фактического выполнения (в
+	// поясе настроек); только при done = true. Без PerformedDate фактом служит
+	// момент напоминания; с датой без времени факт создаётся без времени.
+	PerformedDate *string `json:"performed_date,omitempty"`
+	PerformedTime *string `json:"performed_time,omitempty"`
 }
 
 // CompleteReminderResponse — тело ответа POST /reminders/{id}/complete.
@@ -256,6 +268,8 @@ type UpcomingReminderItem struct {
 	// Value — value настроек напоминания: по нему клиент собирает текст
 	// локального уведомления.
 	Value json.RawMessage `json:"value"`
+	// RepeatIndex — 0 у самого напоминания, 1..14 у его повторов.
+	RepeatIndex int `json:"repeat_index"`
 }
 
 // UpcomingRemindersResponse — тело ответа GET /reminders/upcoming.

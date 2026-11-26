@@ -55,9 +55,9 @@ type planBody struct {
 	Pets  []petRefBody `json:"pets"`
 	Type  string       `json:"type"`
 	Value struct {
-		Name          string `json:"name"`
-		Label         string `json:"label"`
-		VaccinationAt string `json:"vaccination_at"`
+		Name            string `json:"name"`
+		Label           string `json:"label"`
+		VaccinationDate string `json:"vaccination_date"`
 	} `json:"value"`
 	Notes                         *string           `json:"notes"`
 	FrequencyType                 string            `json:"frequency_type"`
@@ -1183,7 +1183,7 @@ func TestReminderPlan_VaccinationSourceRules(t *testing.T) {
 
 	createVac := doRequest(t, http.MethodPost, "/pet/"+petID+"/vaccinations?tz=UTC", map[string]any{
 		"name": "Rabies", "administered_date": "2024-01-01", "next_date": futureDate(30),
-		"add_reminder_on_next": true, "next_time": "09:00",
+		"add_reminder_on_next": true, "next_reminder_time": "09:00",
 	}, tokens.AccessToken)
 	require.Equalf(t, http.StatusCreated, createVac.status, "%s", createVac.body)
 	var vac struct {

@@ -305,8 +305,26 @@ func ImportLocalData(userID string, req models.ImportLocalDataRequest) (result m
 			}
 			completedAt = sql.NullTime{Time: completed.UTC(), Valid: true}
 		}
+		var completedOn sql.NullTime
+		completedOn, err = nullableDate(v.CompletedOn)
+		if err != nil {
+			return result, err
+		}
+		if completedAt.Valid && !completedOn.Valid {
+			completedDay := completedAt.Time.UTC()
+			completedOn = sql.NullTime{Time: time.Date(completedDay.Year(), completedDay.Month(), completedDay.Day(), 0, 0, 0, 0, time.UTC), Valid: true}
+		}
+		var insert VaccinationInsert
+		insert, err = VaccinationInsertFromRequest(petID, userID, v.ToCreateVaccinationRequest())
+		if err != nil {
+			return result, err
+		}
+		insert.AdministeredEventID = administeredEventID
+		insert.NextPlanID = nextPlanID
+		insert.CompletedAt = completedAt
+		insert.CompletedOn = completedOn
 		var vaccinationID uuid.UUID
-		vaccinationID, err = insertVaccinationWith(tx, petID, userID, v.ToCreateVaccinationRequest(), administeredEventID, nextPlanID, completedAt, "")
+		vaccinationID, err = InsertVaccinationWith(tx, insert)
 		if err != nil {
 			return result, err
 		}
@@ -331,6 +349,24 @@ func ImportLocalData(userID string, req models.ImportLocalDataRequest) (result m
 			}
 		}
 		vaccinationLocalIDToServerID[v.LocalID] = vaccinationID
+	}
+
+	// Связи «продолжение → предыдущая» разрешаются после вставки всех
+	// вакцинаций; предыдущая при переносе не закрывается — переносится
+	// состояние как есть.
+	for _, v := range req.Vaccinations {
+		if v.PreviousVaccinationLocalID == nil || *v.PreviousVaccinationLocalID == "" {
+			continue
+		}
+		previousID, found := vaccinationLocalIDToServerID[*v.PreviousVaccinationLocalID]
+		if !found {
+			err = fmt.Errorf("import: previous_vaccination_local_id %q не найден среди перенесённых вакцинаций", *v.PreviousVaccinationLocalID)
+			return result, err
+		}
+		previous := uuid.NullUUID{UUID: previousID, Valid: true}
+		if err = UpdateVaccinationWith(tx, vaccinationLocalIDToServerID[v.LocalID], VaccinationUpdate{PreviousID: &previous}); err != nil {
+			return result, err
+		}
 	}
 
 	diseaseLocalIDToServerID := make(map[string]uuid.UUID, len(req.Diseases))
@@ -586,6 +622,9 @@ func insertImportedReminderPlan(exec dbExecutor, userID string, petIDs []uuid.UU
 		StartDate:     startDate,
 		EndDate:       endDate,
 		TZ:            plan.TZ,
+	}
+	if plan.RepeatIntervalDays != nil {
+		planRow.RepeatIntervalDays = sql.NullInt64{Int64: int64(*plan.RepeatIntervalDays), Valid: true}
 	}
 	moments := make([]models.ReminderMoment, 0, len(plan.Reminders))
 	for _, reminder := range plan.Reminders {

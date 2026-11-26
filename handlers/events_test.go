@@ -97,8 +97,8 @@ func TestGetActivitiesHandler_Success(t *testing.T) {
 	mock.ExpectQuery(`SELECT name FROM pet WHERE id = \$1`).
 		WillReturnRows(sqlmock.NewRows([]string{"name"}).AddRow("Rex"))
 	eventDate := time.Date(2024, 1, 1, 10, 0, 0, 0, time.UTC)
-	mock.ExpectQuery(`SELECT e.id, e.user_id, e.date_time, e.type, e.notes, e.value\s+FROM event e\s+JOIN event_pet ep ON ep.event_id = e.id\s+WHERE ep.pet_id = \$1`).
-		WillReturnRows(sqlmock.NewRows(eventColumnNames).
+	mock.ExpectQuery(`SELECT e.id, e.user_id, e.date_time, e.type, e.notes, e.value, e.has_time\s+FROM event e\s+JOIN event_pet ep ON ep.event_id = e.id\s+WHERE ep.pet_id = \$1`).
+		WillReturnRows(newEventRows().
 			AddRow(testEventID, testUserID, eventDate, "weight", nil, []byte(`{"amount":5}`)))
 	expectEventPets(mock, testEventID, testPet{ID: testPetID, Name: "Rex", Species: "DOG"})
 	expectNoSharedPets(mock)
@@ -129,11 +129,11 @@ func TestGetActivitiesHandler_GroupsByClientTimeZone(t *testing.T) {
 	expectPetRole(mock, "owner")
 	mock.ExpectQuery(`SELECT name FROM pet WHERE id = \$1`).
 		WillReturnRows(sqlmock.NewRows([]string{"name"}).AddRow("Rex"))
-	mock.ExpectQuery(`SELECT e.id, e.user_id, e.date_time, e.type, e.notes, e.value\s+FROM event e\s+JOIN event_pet ep ON ep.event_id = e.id\s+WHERE ep.pet_id = \$1`).
+	mock.ExpectQuery(`SELECT e.id, e.user_id, e.date_time, e.type, e.notes, e.value, e.has_time\s+FROM event e\s+JOIN event_pet ep ON ep.event_id = e.id\s+WHERE ep.pet_id = \$1`).
 		WithArgs(sqlmock.AnyArg(), testUserID,
 			timeArg(time.Date(2023, 12, 31, 21, 0, 0, 0, time.UTC)),
-			timeArg(time.Date(2024, 1, 2, 21, 0, 0, 0, time.UTC))).
-		WillReturnRows(sqlmock.NewRows(eventColumnNames).
+			timeArg(time.Date(2024, 1, 2, 21, 0, 0, 0, time.UTC)), sqlmock.AnyArg(), sqlmock.AnyArg()).
+		WillReturnRows(newEventRows().
 			AddRow(testEventID, testUserID, time.Date(2024, 1, 1, 22, 30, 0, 0, time.UTC), "weight", nil, []byte(`{"amount":5}`)))
 	expectEventPets(mock, testEventID, testPet{ID: testPetID, Name: "Rex", Species: "DOG"})
 	expectNoSharedPets(mock)

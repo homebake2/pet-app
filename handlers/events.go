@@ -127,7 +127,8 @@ func GetActivitiesHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	start, end := localDaysBounds(fromDate, toDate, loc)
-	eventsDB, err := database.GetEventsByPetIDAndDateRange(petID, userID, start, end)
+	fromDay, toDayEnd := utcDaysBounds(fromDate, toDate)
+	eventsDB, err := database.GetEventsByPetIDAndDateRange(petID, userID, start, end, fromDay, toDayEnd)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, openapi.INTERNALERROR, "Ошибка получения событий")
 		return
@@ -156,7 +157,7 @@ func GetActivitiesHandler(w http.ResponseWriter, r *http.Request) {
 		// time.Time (см. "Просмотр календаря — Backend"). Сам момент
 		// времени в ответе по-прежнему отдаётся в UTC.
 		eventDate := eventDB.Date.UTC()
-		dateStr := localDateKey(eventDate, loc)
+		dateStr := eventDayKey(eventDB, loc)
 		var notes *string
 		if eventDB.Notes.Valid {
 			notes = new(string)
@@ -171,6 +172,7 @@ func GetActivitiesHandler(w http.ResponseWriter, r *http.Request) {
 			FilesCount: filesCounts[eventDB.ID],
 			Pets:       database.EventPetRefs(eventFull.Pets),
 			Author:     authors[i],
+			HasTime:    hasTimeFalsePtr(eventDB.HasTime),
 		}
 		eventsByDay[dateStr] = append(eventsByDay[dateStr], activityEvent)
 	}
@@ -210,6 +212,8 @@ type PetEventItem struct {
 	Pets []models.EventPetRef `json:"pets"`
 	// Author — автор события; null, если питомцем пользуется один человек.
 	Author *models.EventAuthor `json:"author"`
+	// HasTime отдаётся только как false у события без времени.
+	HasTime *bool `json:"has_time,omitempty"`
 }
 
 // PetEventTypeCountItem - элемент available_filters.types.
@@ -326,10 +330,14 @@ func parsePetEventsFilter(w http.ResponseWriter, r *http.Request) (filter databa
 		if fromDate != nil {
 			start, _ := localDaysBounds(*fromDate, *fromDate, loc)
 			filter.From = &start
+			fromDay, _ := utcDaysBounds(*fromDate, *fromDate)
+			filter.FromDay = &fromDay
 		}
 		if toDate != nil {
 			_, end := localDaysBounds(*toDate, *toDate, loc)
 			filter.To = &end
+			_, toDayEnd := utcDaysBounds(*toDate, *toDate)
+			filter.ToDay = &toDayEnd
 		}
 	}
 
@@ -412,6 +420,7 @@ func GetPetEventsHandler(w http.ResponseWriter, r *http.Request, petID uuid.UUID
 			FilesCount: filesCounts[eventDB.ID],
 			Pets:       database.EventPetRefs(eventFull.Pets),
 			Author:     authors[i],
+			HasTime:    hasTimeFalsePtr(eventDB.HasTime),
 		})
 	}
 
@@ -519,6 +528,11 @@ func CreateEventHandler(w http.ResponseWriter, r *http.Request) {
 	var req models.CreateEventRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, openapi.BADREQUEST, "Некорректное тело запроса")
+		return
+	}
+
+	if req.HasTime != nil {
+		writeError(w, http.StatusBadRequest, openapi.VALIDATIONERROR, "Поле has_time не принимается")
 		return
 	}
 
@@ -703,12 +717,13 @@ func eventResponseFromDB(eventFull *database.EventFull) models.EventResponse {
 		notes = &eventDB.Notes.String
 	}
 	return models.EventResponse{
-		ID:    eventDB.ID.String(),
-		Date:  eventDB.Date.Format(time.RFC3339),
-		Type:  eventDB.Type,
-		Value: eventDB.Value,
-		Notes: notes,
-		Pets:  database.EventPetRefs(eventFull.Pets),
+		ID:      eventDB.ID.String(),
+		Date:    eventDB.Date.Format(time.RFC3339),
+		Type:    eventDB.Type,
+		Value:   eventDB.Value,
+		Notes:   notes,
+		Pets:    database.EventPetRefs(eventFull.Pets),
+		HasTime: eventDB.HasTime,
 	}
 }
 
@@ -738,6 +753,11 @@ func UpdateEventHandler(w http.ResponseWriter, r *http.Request) {
 	var req models.UpdateEventRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, openapi.BADREQUEST, "Некорректное тело запроса")
+		return
+	}
+
+	if req.HasTime != nil {
+		writeError(w, http.StatusBadRequest, openapi.VALIDATIONERROR, "Поле has_time не принимается")
 		return
 	}
 
@@ -828,7 +848,13 @@ func UpdateEventHandler(w http.ResponseWriter, r *http.Request) {
 	// полей (type/value/notes/pet_ids), см. «Редактирование события —
 	// Backend».
 	if dateTime != nil {
-		if msg := validateFactDate(*dateTime); msg != "" {
+		var msg string
+		if eventDB.HasTime {
+			msg = validateFactDate(*dateTime)
+		} else {
+			msg = validateFactCalendarDate(*dateTime)
+		}
+		if msg != "" {
 			writeError(w, http.StatusBadRequest, openapi.VALIDATIONERROR, msg)
 			return
 		}

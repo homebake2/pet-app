@@ -77,12 +77,20 @@ type ImportLocalDataEvent struct {
 	Type        string          `json:"type"`
 	Notes       *string         `json:"notes,omitempty"`
 	Value       json.RawMessage `json:"value"`
+	// HasTime — false: событие без времени (Date — календарная дата
+	// YYYY-MM-DDT00:00:00Z); по умолчанию true.
+	HasTime *bool `json:"has_time,omitempty"`
+}
+
+// DateOnly сообщает, что событие без времени (has_time = false).
+func (e ImportLocalDataEvent) DateOnly() bool {
+	return e.HasTime != nil && !*e.HasTime
 }
 
 // Fields возвращает общие поля события в том же виде, что создание через
 // POST /events.
 func (e ImportLocalDataEvent) Fields() EventFields {
-	return EventFields{Date: e.Date, Type: e.Type, Notes: e.Notes, Value: e.Value}
+	return EventFields{Date: e.Date, Type: e.Type, Notes: e.Notes, Value: e.Value, DateOnly: e.DateOnly()}
 }
 
 // ImportLocalDataProfile — поле profile в теле запроса POST /import/local-data.
@@ -141,12 +149,21 @@ type ImportVaccination struct {
 	// запроса: уже созданные локально настройки напоминания на следующую
 	// дату (сервер расписание не пересчитывает).
 	NextReminderPlanLocalID *string `json:"next_reminder_plan_local_id,omitempty"`
-	// NextTime — время суток следующей вакцинации ('HH:MM'); допустимо
-	// только при заданной next_date.
-	NextTime *string `json:"next_time,omitempty"`
 	// CompletedAt — момент завершения (RFC 3339); не допускается вместе с
 	// next_date.
 	CompletedAt *string `json:"completed_at,omitempty"`
+	// CompletedOn — дата фактического выполнения (YYYY-MM-DD); передаётся
+	// вместе с completed_at и только с ним.
+	CompletedOn *string `json:"completed_on,omitempty"`
+	// PreviousVaccinationLocalID — local_id другой вакцинации того же питомца
+	// из этого же запроса (предыдущая в цепочке).
+	PreviousVaccinationLocalID *string `json:"previous_vaccination_local_id,omitempty"`
+	// Сведения о вакцине и о том, кто её вводил.
+	Manufacturer   *string `json:"manufacturer,omitempty"`
+	BatchNumber    *string `json:"batch_number,omitempty"`
+	BatchExpiresOn *string `json:"batch_expires_on,omitempty"`
+	Clinic         *string `json:"clinic,omitempty"`
+	Veterinarian   *string `json:"veterinarian,omitempty"`
 	// ExtraReminderPlanLocalIDs — ссылки на элементы reminder_plans этого же
 	// запроса: уже созданные локально настройки дополнительных напоминаний
 	// (до 5, различные, без next_reminder_plan_local_id; допустимы только при
@@ -162,8 +179,12 @@ func (v ImportVaccination) ToCreateVaccinationRequest() CreateVaccinationRequest
 		AdministeredDate:  v.AdministeredDate,
 		AdministeredTime:  v.AdministeredTime,
 		NextDate:          v.NextDate,
-		NextTime:          v.NextTime,
 		AddReminderOnNext: v.AddReminderOnNext,
+		Manufacturer:      v.Manufacturer,
+		BatchNumber:       v.BatchNumber,
+		BatchExpiresOn:    v.BatchExpiresOn,
+		Clinic:            v.Clinic,
+		Veterinarian:      v.Veterinarian,
 	}
 }
 
@@ -256,19 +277,23 @@ type ImportReminder struct {
 // ImportReminderPlan — элемент reminder_plans[] в теле запроса
 // POST /import/local-data.
 type ImportReminderPlan struct {
-	LocalID       string           `json:"local_id"`
-	PetLocalIDs   []string         `json:"pet_local_ids"`
-	Type          string           `json:"type"`
-	Value         json.RawMessage  `json:"value"`
-	Notes         *string          `json:"notes,omitempty"`
-	FrequencyType string           `json:"frequency_type"`
-	Weekdays      []int            `json:"weekdays,omitempty"`
-	IntervalDays  *int             `json:"interval_days,omitempty"`
-	Times         []string         `json:"times"`
-	StartDate     string           `json:"start_date"`
-	EndDate       *string          `json:"end_date,omitempty"`
-	TZ            string           `json:"tz"`
-	Reminders     []ImportReminder `json:"reminders"`
+	LocalID       string          `json:"local_id"`
+	PetLocalIDs   []string        `json:"pet_local_ids"`
+	Type          string          `json:"type"`
+	Value         json.RawMessage `json:"value"`
+	Notes         *string         `json:"notes,omitempty"`
+	FrequencyType string          `json:"frequency_type"`
+	Weekdays      []int           `json:"weekdays,omitempty"`
+	IntervalDays  *int            `json:"interval_days,omitempty"`
+	Times         []string        `json:"times"`
+	StartDate     string          `json:"start_date"`
+	EndDate       *string         `json:"end_date,omitempty"`
+	TZ            string          `json:"tz"`
+	// RepeatIntervalDays — повтор напоминания на следующую вакцинацию (1, 2
+	// или 3 дня); допустим только у настроек, на которые ссылается
+	// next_reminder_plan_local_id вакцинации.
+	RepeatIntervalDays *int             `json:"repeat_interval_days,omitempty"`
+	Reminders          []ImportReminder `json:"reminders"`
 }
 
 func (m ImportMedication) ToCreateMedicationRequest() CreateMedicationRequest {

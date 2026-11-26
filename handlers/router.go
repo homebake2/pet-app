@@ -49,6 +49,8 @@ func NewMux() *http.ServeMux {
 	// создание живут в PetByIDHandler (/pet/{id}/vaccinations и т.п., через
 	// petChildResourceHandlers), здесь регистрируются только PATCH/DELETE по
 	// собственному id сущности (и POST/DELETE /medications/{id}/reminders).
+	// Точный путь /vaccinations/bulk выигрывает у поддерева /vaccinations/.
+	mux.HandleFunc("/vaccinations/bulk", CreateVaccinationBulkHandler)
 	mux.HandleFunc("/vaccinations/", VaccinationByIDHandler)
 	mux.HandleFunc("/diseases/", DiseaseByIDHandler)
 	mux.HandleFunc("/vet-visits/", VetVisitByIDHandler)

@@ -18,6 +18,7 @@ import (
 	"myauthservice/models"
 	"myauthservice/openapi"
 	"net/http"
+	"sort"
 	"strconv"
 	"time"
 
@@ -535,6 +536,11 @@ func UpdateReminderPlanHandler(w http.ResponseWriter, r *http.Request, planID uu
 		openReminderID = &parsed
 	}
 
+	if req.RepeatIntervalDays != nil || req.Repeat != nil {
+		writeError(w, http.StatusBadRequest, openapi.VALIDATIONERROR, "Повтор напоминания не принимается: он меняется только в записи вакцинации")
+		return
+	}
+
 	scheduleGiven := req.FrequencyType != nil || req.Weekdays != nil || req.IntervalDays != nil ||
 		req.Times != nil || req.StartDate != nil || req.EndDate.Set
 	dataGiven := req.Type != nil || req.Value != nil || req.Notes != nil
@@ -990,6 +996,30 @@ func CompleteReminderHandler(w http.ResponseWriter, r *http.Request, reminderID 
 	}
 	done := *req.Done
 
+	hasPerformedDate := req.PerformedDate != nil && *req.PerformedDate != ""
+	hasPerformedTime := req.PerformedTime != nil && *req.PerformedTime != ""
+	if (hasPerformedDate || hasPerformedTime) && !done {
+		writeError(w, http.StatusBadRequest, openapi.VALIDATIONERROR, "Поля performed_date и performed_time допускаются только при done = true")
+		return
+	}
+	if hasPerformedTime && !hasPerformedDate {
+		writeError(w, http.StatusBadRequest, openapi.VALIDATIONERROR, "Поле performed_time допускается только вместе с performed_date")
+		return
+	}
+	var performedDate time.Time
+	if hasPerformedDate {
+		parsed, err := parseDateOnly(*req.PerformedDate)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, openapi.VALIDATIONERROR, "Некорректный формат performed_date, ожидается YYYY-MM-DD")
+			return
+		}
+		performedDate = parsed
+	}
+	if hasPerformedTime && !isValidTimeOfDay(*req.PerformedTime) {
+		writeError(w, http.StatusBadRequest, openapi.VALIDATIONERROR, "Некорректный формат performed_time, ожидается HH:MM[:SS]")
+		return
+	}
+
 	var factEventID uuid.NullUUID
 	var orphanKeys []string
 	err := database.RunInTx(func(tx *sql.Tx) error {
@@ -1017,6 +1047,9 @@ func CompleteReminderHandler(w http.ResponseWriter, r *http.Request, reminderID 
 		}
 
 		reason := models.ReminderCloseSkipped
+		// completedOn — дата фактического выполнения в поясе настроек (для
+		// завершения вакцинации).
+		var completedOn time.Time
 		if done {
 			reason = models.ReminderCloseDone
 			notes := effectiveReminderNotes(reminder.Notes, full.Plan.Notes)
@@ -1024,13 +1057,33 @@ func CompleteReminderHandler(w http.ResponseWriter, r *http.Request, reminderID 
 			if err != nil {
 				return err
 			}
+			planLoc, locErr := time.LoadLocation(full.Plan.TZ)
+			if locErr != nil {
+				planLoc = time.UTC
+			}
+			factDate := reminder.RemindAt.UTC()
+			dateOnly := false
+			remindLocal := reminder.RemindAt.In(planLoc)
+			completedOn = time.Date(remindLocal.Year(), remindLocal.Month(), remindLocal.Day(), 0, 0, 0, 0, time.UTC)
+			if hasPerformedDate {
+				var performedTime sql.NullString
+				if hasPerformedTime {
+					performedTime = database.VaccinationTimeOfDay(req.PerformedTime)
+				}
+				eventDate, hasTime, err := vaccinationFactFields(performedDate, performedTime, planLoc, now, "Дата выполнения не может быть в будущем")
+				if err != nil {
+					return err
+				}
+				factDate, dateOnly, completedOn = eventDate, !hasTime, performedDate
+			}
 			// Один факт, привязанный к видимым питомцам настроек на момент
 			// отметки.
 			eventID, err := database.InsertEventWith(tx, userID, petIDsOf(full.Pets), models.EventFields{
-				Date:  reminder.RemindAt.UTC().Format(time.RFC3339),
-				Type:  full.Plan.Type,
-				Notes: notes,
-				Value: factValue,
+				Date:     factDate.Format(time.RFC3339),
+				Type:     full.Plan.Type,
+				Notes:    notes,
+				Value:    factValue,
+				DateOnly: dateOnly,
 			}, "")
 			if err != nil {
 				return err
@@ -1060,7 +1113,7 @@ func CompleteReminderHandler(w http.ResponseWriter, r *http.Request, reminderID 
 		}
 
 		if completion != nil {
-			keys, err := completion.apply(tx, now)
+			keys, err := completion.apply(tx, now, completedOn)
 			if err != nil {
 				return err
 			}
@@ -1373,23 +1426,18 @@ func GetUpcomingRemindersHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rows, err := database.GetUpcomingRemindersByUserID(userID, time.Now().UTC(), limit)
+	now := time.Now().UTC()
+	rows, err := database.GetUpcomingRemindersByUserID(userID, now, limit)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, openapi.INTERNALERROR, "Ошибка получения напоминаний")
 		return
 	}
-	items := make([]models.UpcomingReminderItem, 0, len(rows))
-	for _, row := range rows {
-		items = append(items, models.UpcomingReminderItem{
-			ID:       row.ID.String(),
-			PlanID:   row.PlanID.String(),
-			RemindAt: row.RemindAt.UTC().Format(time.RFC3339),
-			Pets:     database.EventPetRefs(row.Pets),
-			Type:     row.Type,
-			Value:    row.Value,
-		})
+	pastRepeating, err := database.GetPastRepeatingRemindersByUserID(userID, now)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, openapi.INTERNALERROR, "Ошибка получения напоминаний")
+		return
 	}
-	writeJSON(w, http.StatusOK, models.UpcomingRemindersResponse{Items: items})
+	writeJSON(w, http.StatusOK, models.UpcomingRemindersResponse{Items: buildUpcomingItems(rows, pastRepeating, now, limit)})
 }
 
 // GetPetUpcomingRemindersHandler обрабатывает
@@ -1428,7 +1476,7 @@ func GetPetUpcomingRemindersHandler(w http.ResponseWriter, r *http.Request, petI
 
 // factValueFromPlanValue возвращает value факта, создаваемого отметкой
 // «выполнено»: value настроек как есть, кроме type=vaccination — у факта нет
-// value.vaccination_at (момент вакцинации хранят только дополнительные
+// value.vaccination_date (дату следующей вакцинации хранят только дополнительные
 // напоминания).
 func factValueFromPlanValue(eventType string, value json.RawMessage) (json.RawMessage, error) {
 	if eventType != "vaccination" {
@@ -1438,9 +1486,86 @@ func factValueFromPlanValue(eventType string, value json.RawMessage) (json.RawMe
 	if err := json.Unmarshal(value, &fields); err != nil {
 		return nil, err
 	}
-	if _, ok := fields["vaccination_at"]; !ok {
+	_, hasDate := fields["vaccination_date"]
+	_, hasLegacy := fields["vaccination_at"]
+	if !hasDate && !hasLegacy {
 		return value, nil
 	}
+	delete(fields, "vaccination_date")
 	delete(fields, "vaccination_at")
 	return json.Marshal(fields)
+}
+
+// reminderRepeatsMax — максимум повторов напоминания на следующую
+// вакцинацию.
+const reminderRepeatsMax = 14
+
+// reminderRepeatMoments возвращает моменты повторов незакрытого напоминания
+// с повтором каждые intervalDays суток: remindAt + k·N суток по местному
+// времени пояса настроек (время суток сохраняется при переходе на
+// летнее/зимнее время), k = 1…14.
+func reminderRepeatMoments(remindAt time.Time, intervalDays int, loc *time.Location) []time.Time {
+	local := remindAt.In(loc)
+	timeOfDay := local.Format("15:04:05")
+	moments := make([]time.Time, 0, reminderRepeatsMax)
+	for k := 1; k <= reminderRepeatsMax; k++ {
+		day := time.Date(local.Year(), local.Month(), local.Day()+k*intervalDays, 0, 0, 0, 0, time.UTC)
+		moments = append(moments, localMoment(day, timeOfDay, loc))
+	}
+	return moments
+}
+
+// buildUpcomingItems собирает ответ GET /reminders/upcoming: сами будущие
+// напоминания (repeat_index 0) и повторы незакрытых напоминаний с повтором —
+// как будущих, так и уже наступивших (pastRepeating), — с моментом не раньше
+// now. Результат отсортирован по remind_at, при равенстве — по id, затем по
+// repeat_index, и усечён до limit.
+func buildUpcomingItems(upcoming, pastRepeating []database.ReminderCalendarRow, now time.Time, limit int) []models.UpcomingReminderItem {
+	items := make([]models.UpcomingReminderItem, 0, len(upcoming))
+	add := func(row database.ReminderCalendarRow, remindAt time.Time, index int) {
+		items = append(items, models.UpcomingReminderItem{
+			ID:          row.ID.String(),
+			PlanID:      row.PlanID.String(),
+			RemindAt:    remindAt.UTC().Format(time.RFC3339),
+			Pets:        database.EventPetRefs(row.Pets),
+			Type:        row.Type,
+			Value:       row.Value,
+			RepeatIndex: index,
+		})
+	}
+	addRepeats := func(row database.ReminderCalendarRow) {
+		if !row.RepeatIntervalDays.Valid {
+			return
+		}
+		loc, err := time.LoadLocation(row.PlanTZ)
+		if err != nil {
+			return
+		}
+		for i, moment := range reminderRepeatMoments(row.RemindAt, int(row.RepeatIntervalDays.Int64), loc) {
+			if moment.Before(now) {
+				continue
+			}
+			add(row, moment, i+1)
+		}
+	}
+	for _, row := range upcoming {
+		add(row, row.RemindAt, 0)
+		addRepeats(row)
+	}
+	for _, row := range pastRepeating {
+		addRepeats(row)
+	}
+	sort.SliceStable(items, func(i, j int) bool {
+		if items[i].RemindAt != items[j].RemindAt {
+			return items[i].RemindAt < items[j].RemindAt
+		}
+		if items[i].ID != items[j].ID {
+			return items[i].ID < items[j].ID
+		}
+		return items[i].RepeatIndex < items[j].RepeatIndex
+	})
+	if len(items) > limit {
+		items = items[:limit]
+	}
+	return items
 }

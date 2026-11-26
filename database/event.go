@@ -43,9 +43,9 @@ func InsertEvent(userID string, petIDs []uuid.UUID, fields models.EventFields, i
 func InsertEventWith(exec dbExecutor, userID string, petIDs []uuid.UUID, fields models.EventFields, idempotencyKey string) (uuid.UUID, error) {
 	query := `
         INSERT INTO event (
-            user_id, date_time, type, notes, value, idempotency_key
+            user_id, date_time, type, notes, value, idempotency_key, has_time
         ) VALUES (
-            $1, $2, $3, $4, $5, $6
+            $1, $2, $3, $4, $5, $6, $7
         ) RETURNING id
     `
 
@@ -67,7 +67,7 @@ func InsertEventWith(exec dbExecutor, userID string, petIDs []uuid.UUID, fields 
 	var eventID uuid.UUID
 	// value передаётся строкой: столбец event.value имеет тип jsonb, а
 	// []byte драйвер закодировал бы как bytea.
-	err = exec.QueryRow(query, userID, dateTime, fields.Type, notes, string(fields.Value), key).Scan(&eventID)
+	err = exec.QueryRow(query, userID, dateTime, fields.Type, notes, string(fields.Value), key, !fields.DateOnly).Scan(&eventID)
 	if err != nil {
 		log.Println("InsertEvent error:", err)
 		return uuid.Nil, err
@@ -104,6 +104,7 @@ func InsertEventsWith(exec dbExecutor, userID string, events []EventInsert) ([]u
 	types := make([]string, len(events))
 	notes := make([]sql.NullString, len(events))
 	values := make([]string, len(events))
+	hasTimes := make([]bool, len(events))
 	var linkEventIDs, linkPetIDs []string
 	var linkPositions []int64
 
@@ -116,6 +117,7 @@ func InsertEventsWith(exec dbExecutor, userID string, events []EventInsert) ([]u
 		idStrs[i] = ids[i].String()
 		dates[i] = dateTime.UTC().Format(time.RFC3339Nano)
 		types[i] = event.Fields.Type
+		hasTimes[i] = !event.Fields.DateOnly
 		if event.Fields.Notes != nil {
 			notes[i] = sql.NullString{String: *event.Fields.Notes, Valid: true}
 		}
@@ -130,11 +132,11 @@ func InsertEventsWith(exec dbExecutor, userID string, events []EventInsert) ([]u
 	}
 
 	if _, err := exec.Exec(`
-		INSERT INTO event (id, user_id, date_time, type, notes, value)
-		SELECT t.id, $1::uuid, t.date_time, t.type, t.notes, t.value::jsonb
-		FROM unnest($2::uuid[], $3::timestamptz[], $4::text[], $5::text[], $6::text[])
-		     AS t(id, date_time, type, notes, value)
-	`, userID, pq.Array(idStrs), pq.Array(dates), pq.Array(types), pq.Array(notes), pq.Array(values)); err != nil {
+		INSERT INTO event (id, user_id, date_time, type, notes, value, has_time)
+		SELECT t.id, $1::uuid, t.date_time, t.type, t.notes, t.value::jsonb, t.has_time
+		FROM unnest($2::uuid[], $3::timestamptz[], $4::text[], $5::text[], $6::text[], $7::boolean[])
+		     AS t(id, date_time, type, notes, value, has_time)
+	`, userID, pq.Array(idStrs), pq.Array(dates), pq.Array(types), pq.Array(notes), pq.Array(values), pq.Array(hasTimes)); err != nil {
 		log.Println("InsertEvents error:", err)
 		return nil, err
 	}
@@ -153,14 +155,14 @@ func InsertEventsWith(exec dbExecutor, userID string, events []EventInsert) ([]u
 	return ids, nil
 }
 
-const eventColumns = `e.id, e.user_id, e.date_time, e.type, e.notes, e.value`
+const eventColumns = `e.id, e.user_id, e.date_time, e.type, e.notes, e.value, e.has_time`
 
 func scanEventRows(rows *sql.Rows) ([]models.EventDB, error) {
 	defer rows.Close()
 	var events []models.EventDB
 	for rows.Next() {
 		var eventDB models.EventDB
-		if err := rows.Scan(&eventDB.ID, &eventDB.UserID, &eventDB.Date, &eventDB.Type, &eventDB.Notes, &eventDB.Value); err != nil {
+		if err := rows.Scan(&eventDB.ID, &eventDB.UserID, &eventDB.Date, &eventDB.Type, &eventDB.Notes, &eventDB.Value, &eventDB.HasTime); err != nil {
 			return nil, err
 		}
 		events = append(events, eventDB)
@@ -190,7 +192,7 @@ func withEventPets(exec dbExecutor, events []models.EventDB) ([]EventFull, error
 // нет.
 func getEventFullOne(exec dbExecutor, query string, args ...any) (*EventFull, error) {
 	var eventDB models.EventDB
-	err := exec.QueryRow(query, args...).Scan(&eventDB.ID, &eventDB.UserID, &eventDB.Date, &eventDB.Type, &eventDB.Notes, &eventDB.Value)
+	err := exec.QueryRow(query, args...).Scan(&eventDB.ID, &eventDB.UserID, &eventDB.Date, &eventDB.Type, &eventDB.Notes, &eventDB.Value, &eventDB.HasTime)
 	if err != nil {
 		return nil, err
 	}
@@ -342,6 +344,7 @@ func GetEventByIDForUpdateWith(exec dbExecutor, eventID uuid.UUID) (*models.Even
 		&eventDB.Type,
 		&eventDB.Notes,
 		&eventDB.Value,
+		&eventDB.HasTime,
 	)
 	if err != nil {
 		return nil, err
@@ -384,19 +387,18 @@ func DeleteEventWith(exec dbExecutor, eventID uuid.UUID) error {
 // Границы уже вычислены вызывающим кодом из календарных дат в часовом поясе
 // клиента (см. handlers.localDaysBounds и страницу "Просмотр календаря —
 // Backend"). В каждом событии отдаются все его видимые питомцы.
-func GetEventsByPetIDAndDateRange(petID uuid.UUID, userID string, start, end time.Time) ([]EventFull, error) {
+func GetEventsByPetIDAndDateRange(petID uuid.UUID, userID string, start, end, fromDay, toDayEnd time.Time) ([]EventFull, error) {
 	query := `
 	SELECT ` + eventColumns + `
 	FROM event e
 	JOIN event_pet ep ON ep.event_id = e.id
 	WHERE ep.pet_id = $1
 	AND e.deleted_at IS NULL
-	AND e.date_time >= $3
-	AND e.date_time < $4
+	AND ` + eventDayRangeClause("$3", "$4", "$5", "$6") + `
 	AND ` + eventPetLinks.readableClause("e", "id", "$2") + `
-	ORDER BY e.date_time, e.id
+	ORDER BY e.has_time, e.date_time, e.id
 	`
-	rows, err := DB.Query(query, petID, userID, start.UTC(), end.UTC())
+	rows, err := DB.Query(query, petID, userID, start.UTC(), end.UTC(), fromDay.UTC(), toDayEnd.UTC())
 	if err != nil {
 		log.Println("GetEventsByPetIDAndDateRange error:", err)
 		return nil, err
@@ -440,16 +442,15 @@ func CheckEventFileOwnership(eventID uuid.UUID, userID string) (AccessCheck, err
 // же базой tzdata, которой он был провалидирован (time.LoadLocation). Дни без
 // событий отсутствуют в результирующей map — вызывающий код достраивает
 // диапазон нулями.
-func CountEventsByUserIDGroupedByDay(userID string, start, end time.Time, loc *time.Location) (map[string]int, error) {
+func CountEventsByUserIDGroupedByDay(userID string, start, end, fromDay, toDayEnd time.Time, loc *time.Location) (map[string]int, error) {
 	query := `
-	SELECT e.date_time
+	SELECT e.date_time, e.has_time
 	FROM event e
 	WHERE e.deleted_at IS NULL
-	AND e.date_time >= $2
-	AND e.date_time < $3
+	AND ` + eventDayRangeClause("$2", "$3", "$4", "$5") + `
 	AND ` + eventPetLinks.userScopeClause("e", "id", "$1") + `
 	AND ` + eventPetLinks.readableClause("e", "id", "$1")
-	rows, err := DB.Query(query, userID, start.UTC(), end.UTC())
+	rows, err := DB.Query(query, userID, start.UTC(), end.UTC(), fromDay.UTC(), toDayEnd.UTC())
 	if err != nil {
 		log.Println("CountEventsByUserIDGroupedByDay error:", err)
 		return nil, err
@@ -459,8 +460,13 @@ func CountEventsByUserIDGroupedByDay(userID string, start, end time.Time, loc *t
 	result := make(map[string]int)
 	for rows.Next() {
 		var dateTime time.Time
-		if err := rows.Scan(&dateTime); err != nil {
+		var hasTime bool
+		if err := rows.Scan(&dateTime, &hasTime); err != nil {
 			return nil, err
+		}
+		if !hasTime {
+			result[dateTime.UTC().Format("2006-01-02")]++
+			continue
 		}
 		result[dateTime.In(loc).Format("2006-01-02")]++
 	}
@@ -478,18 +484,17 @@ func CountEventsByUserIDGroupedByDay(userID string, start, end time.Time, loc *t
 // отсортированные по date_time, затем по id по возрастанию — см.
 // «Просмотр календаря — Backend», GET /activities/day. Событие с несколькими
 // питомцами присутствует один раз, со всеми видимыми питомцами.
-func GetEventsByUserIDInRange(userID string, start, end time.Time) ([]EventFull, error) {
+func GetEventsByUserIDInRange(userID string, start, end, fromDay, toDayEnd time.Time) ([]EventFull, error) {
 	query := `
 	SELECT ` + eventColumns + `
 	FROM event e
 	WHERE e.deleted_at IS NULL
-	AND e.date_time >= $2
-	AND e.date_time < $3
+	AND ` + eventDayRangeClause("$2", "$3", "$4", "$5") + `
 	AND ` + eventPetLinks.userScopeClause("e", "id", "$1") + `
 	AND ` + eventPetLinks.readableClause("e", "id", "$1") + `
-	ORDER BY e.date_time ASC, e.id ASC
+	ORDER BY e.has_time ASC, e.date_time ASC, e.id ASC
 	`
-	rows, err := DB.Query(query, userID, start.UTC(), end.UTC())
+	rows, err := DB.Query(query, userID, start.UTC(), end.UTC(), fromDay.UTC(), toDayEnd.UTC())
 	if err != nil {
 		log.Println("GetEventsByUserIDInRange error:", err)
 		return nil, err
@@ -585,6 +590,11 @@ type PetEventsFilter struct {
 	// последнего дня периода в часовом поясе клиента); nil — без верхней
 	// границы.
 	To *time.Time
+	// FromDay/ToDay — те же границы для событий без времени: полночь UTC
+	// первого дня периода и дня, следующего за последним (календарная дата
+	// события не зависит от пояса клиента); nil — без границы.
+	FromDay *time.Time
+	ToDay   *time.Time
 }
 
 // PetEventsAvailableFilters — агрегаты по всем не удалённым событиям питомца
@@ -625,10 +635,10 @@ func petEventsWhere(f PetEventsFilter, firstIdx int) (string, []any) {
 		clause.WriteString("AND e.type = ANY(" + next(pq.Array(f.Types)) + ")\n\t")
 	}
 	if f.From != nil {
-		clause.WriteString("AND e.date_time >= " + next(f.From.UTC()) + "\n\t")
+		clause.WriteString("AND (e.has_time AND e.date_time >= " + next(f.From.UTC()) + " OR NOT e.has_time AND e.date_time >= " + next(f.FromDay.UTC()) + ")\n\t")
 	}
 	if f.To != nil {
-		clause.WriteString("AND e.date_time < " + next(f.To.UTC()) + "\n\t")
+		clause.WriteString("AND (e.has_time AND e.date_time < " + next(f.To.UTC()) + " OR NOT e.has_time AND e.date_time < " + next(f.ToDay.UTC()) + ")\n\t")
 	}
 	return clause.String(), args
 }
@@ -642,7 +652,7 @@ func GetPetEventsAvailableFilters(petID uuid.UUID, userID string, tzName string)
 	result := &PetEventsAvailableFilters{Types: []PetEventTypeCount{}}
 
 	err := DB.QueryRow(`
-	SELECT COUNT(*), COUNT(DISTINCT (e.date_time AT TIME ZONE $2)::date)
+	SELECT COUNT(*), COUNT(DISTINCT CASE WHEN e.has_time THEN (e.date_time AT TIME ZONE $2)::date ELSE (e.date_time AT TIME ZONE 'UTC')::date END)
 	FROM event e
 	JOIN event_pet ep ON ep.event_id = e.id
 	WHERE ep.pet_id = $1
@@ -681,4 +691,23 @@ func GetPetEventsAvailableFilters(petID uuid.UUID, userID string, tzName string)
 		return nil, err
 	}
 	return result, nil
+}
+
+// eventDayRangeClause — условие попадания события в диапазон календарных
+// дней. Событие со временем сравнивается по своему моменту с интервалом
+// [start, end) (границы суток в поясе клиента); событие без времени
+// (has_time = false) хранит календарную дату как полночь UTC и сравнивается с
+// интервалом [fromDay, toDayEnd) — полночи UTC первого дня диапазона и дня,
+// следующего за последним, — независимо от часового пояса клиента.
+func eventDayRangeClause(startArg, endArg, fromDayArg, toDayEndArg string) string {
+	return `(CASE WHEN e.has_time
+		THEN e.date_time >= ` + startArg + ` AND e.date_time < ` + endArg + `
+		ELSE e.date_time >= ` + fromDayArg + ` AND e.date_time < ` + toDayEndArg + ` END)`
+}
+
+// UpdateEventHasTimeWith записывает признак «событие со временем» (false —
+// событие без времени, date_time — календарная дата как полночь UTC).
+func UpdateEventHasTimeWith(exec dbExecutor, eventID uuid.UUID, hasTime bool) error {
+	_, err := exec.Exec(`UPDATE event SET has_time = $1 WHERE id = $2`, hasTime, eventID)
+	return err
 }

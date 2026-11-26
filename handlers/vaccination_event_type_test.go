@@ -1,30 +1,19 @@
 package handlers
 
 import (
-	"database/sql"
-	"database/sql/driver"
 	"encoding/json"
-	"myauthservice/database"
 	"myauthservice/models"
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
-	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 // Системный тип события vaccination: запреты POST/PATCH, поддержка
 // value.vaccination_at у дополнительных напоминаний, импорт.
-
-// vaccinationWithoutMainPlanRow — прививка с next_date 2098-01-02 10:00 без
-// напоминания на следующую дату (next_plan_id пуст).
-func vaccinationWithoutMainPlanRow() []driver.Value {
-	return []driver.Value{testVaccinationID, testPetID, "Rabies", timeParse("2024-01-01"), "00:00", timeParse("2098-01-02"), "10:00", nil, nil, nil, nil}
-}
 
 func TestCreateEventHandler_VaccinationTypeRejected(t *testing.T) {
 	mock := setupMockDB(t)
@@ -93,10 +82,11 @@ func TestUpdateEventHandler_ChangeTypeToVaccinationRejected(t *testing.T) {
 // Импорт проверяет форму value типа vaccination по реестру.
 func TestImportLocalDataHandler_InvalidVaccinationValueRejected(t *testing.T) {
 	cases := map[string]string{
-		"нет name":          `{}`,
-		"пустое name":       `{"name":""}`,
-		"vaccination_at":    `{"name":"Rabies","vaccination_at":"2098-01-02"}`,
-		"лишнее поле label": `{"name":"Rabies","label":"x"}`,
+		"нет name":                 `{}`,
+		"пустое name":              `{"name":""}`,
+		"vaccination_at":           `{"name":"Rabies","vaccination_at":"2098-01-02T10:00:00Z"}`,
+		"vaccination_date не дата": `{"name":"Rabies","vaccination_date":"2098-01-02T10:00:00Z"}`,
+		"лишнее поле label":        `{"name":"Rabies","label":"x"}`,
 	}
 	for name, value := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -123,110 +113,10 @@ func TestImportLocalDataHandler_InvalidVaccinationValueRejected(t *testing.T) {
 	}
 }
 
-// PATCH next_time пересчитывает value.vaccination_at дополнительных
-// напоминаний в той же транзакции; их расписание не меняется.
-func TestUpdateVaccinationHandler_NextTimeRecomputesExtraVaccinationAt(t *testing.T) {
-	mock := setupMockDB(t)
-	expectTokensValid(mock, testUserID)
-	expectVaccinationPatchPrelude(mock, vaccinationWithoutMainPlanRow())
-	expectVaccinationExtras(mock, vaccinationExtraPlanRow(testExtraPlanID1, "2098-01-01", "08:00"))
-	mock.ExpectExec(`UPDATE reminder_plan SET value = \$1 WHERE id = \$2`).
-		WithArgs(`{"name":"Rabies","vaccination_at":"2098-01-02T11:00:00Z"}`, testExtraPlanID1).
-		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectExec(`UPDATE vaccination SET next_time = \$1::time WHERE id = \$2`).
-		WithArgs("11:00", testVaccinationID).
-		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectCommit()
-
-	nextTime := "11:00"
-	w := httptest.NewRecorder()
-	r := petRequest(t, http.MethodPatch, "/vaccinations/"+testVaccinationID+"?tz=UTC", models.UpdateVaccinationRequest{NextTime: &nextTime}, true)
-	VaccinationByIDHandler(w, r)
-
-	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	require.NoError(t, mock.ExpectationsWereMet())
-}
-
-// vaccination_at записывается со смещением пояса tz запроса.
-func TestUpdateVaccinationHandler_VaccinationAtUsesRequestOffset(t *testing.T) {
-	mock := setupMockDB(t)
-	expectTokensValid(mock, testUserID)
-	expectVaccinationPatchPrelude(mock, vaccinationWithoutMainPlanRow())
-	expectVaccinationExtras(mock, vaccinationExtraPlanRow(testExtraPlanID1, "2098-01-01", "08:00"))
-	mock.ExpectExec(`UPDATE reminder_plan SET value = \$1 WHERE id = \$2`).
-		WithArgs(`{"name":"Rabies","vaccination_at":"2098-01-02T11:00:00+03:00"}`, testExtraPlanID1).
-		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectExec(`UPDATE vaccination SET next_time = \$1::time WHERE id = \$2`).
-		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectCommit()
-
-	nextTime := "11:00"
-	w := httptest.NewRecorder()
-	r := petRequest(t, http.MethodPatch, "/vaccinations/"+testVaccinationID+"?tz=Europe/Moscow", models.UpdateVaccinationRequest{NextTime: &nextTime}, true)
-	VaccinationByIDHandler(w, r)
-
-	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	require.NoError(t, mock.ExpectationsWereMet())
-}
-
-// Изменение name обновляет value.name дополнительных напоминаний (момент
-// следующей вакцинации прежний).
-func TestUpdateVaccinationHandler_RenameUpdatesExtraValue(t *testing.T) {
-	mock := setupMockDB(t)
-	expectTokensValid(mock, testUserID)
-	expectVaccinationPatchPrelude(mock, vaccinationWithoutMainPlanRow())
-	expectVaccinationExtras(mock, vaccinationExtraPlanRow(testExtraPlanID1, "2098-01-01", "08:00"))
-	mock.ExpectExec(`UPDATE reminder_plan SET value = \$1 WHERE id = \$2`).
-		WithArgs(`{"name":"Rabies v2","vaccination_at":"2098-01-02T10:00:00Z"}`, testExtraPlanID1).
-		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectExec(`UPDATE vaccination SET name = \$1 WHERE id = \$2`).
-		WithArgs("Rabies v2", testVaccinationID).
-		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectCommit()
-
-	newName := "Rabies v2"
-	w := httptest.NewRecorder()
-	r := petRequest(t, http.MethodPatch, "/vaccinations/"+testVaccinationID+"?tz=UTC", models.UpdateVaccinationRequest{Name: &newName}, true)
-	VaccinationByIDHandler(w, r)
-
-	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	require.NoError(t, mock.ExpectationsWereMet())
-}
-
-// Перенос напоминания на следующую вакцинацию из календаря пересчитывает
-// vaccination_at дополнительных; без изменения момента запросов нет.
-func TestRefreshVaccinationExtraMoments(t *testing.T) {
-	vaccination := &models.VaccinationDB{
-		ID:       uuid.MustParse(testVaccinationID),
-		Name:     "Rabies",
-		NextDate: sql.NullTime{Time: timeParse("2098-01-02"), Valid: true},
-		NextTime: sql.NullString{String: "10:00", Valid: true},
-	}
-	extras := []models.ReminderPlanDB{{ID: uuid.MustParse(testExtraPlanID1)}, {ID: uuid.MustParse(testExtraPlanID2)}}
-	utc := time.UTC
-
-	t.Run("момент изменился", func(t *testing.T) {
-		mock := setupMockDB(t)
-		for _, id := range []string{testExtraPlanID1, testExtraPlanID2} {
-			mock.ExpectExec(`UPDATE reminder_plan SET value = \$1 WHERE id = \$2`).
-				WithArgs(`{"name":"Rabies","vaccination_at":"2098-01-03T09:30:00Z"}`, id).
-				WillReturnResult(sqlmock.NewResult(0, 1))
-		}
-		require.NoError(t, refreshVaccinationExtraMoments(database.DB, vaccination, extras, timeParse("2098-01-03"), "09:30", utc))
-		require.NoError(t, mock.ExpectationsWereMet())
-	})
-
-	t.Run("момент прежний", func(t *testing.T) {
-		mock := setupMockDB(t)
-		require.NoError(t, refreshVaccinationExtraMoments(database.DB, vaccination, extras, timeParse("2098-01-02"), "10:00", utc))
-		require.NoError(t, mock.ExpectationsWereMet())
-	})
-}
-
 // Факт, создаваемый отметкой «выполнено» дополнительного напоминания, не
-// несёт vaccination_at.
+// несёт vaccination_date.
 func TestFactValueFromPlanValue(t *testing.T) {
-	got, err := factValueFromPlanValue("vaccination", json.RawMessage(`{"name":"Rabies","vaccination_at":"2098-01-02T10:00:00Z"}`))
+	got, err := factValueFromPlanValue("vaccination", json.RawMessage(`{"name":"Rabies","vaccination_date":"2098-01-02"}`))
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"name":"Rabies"}`, string(got))
 

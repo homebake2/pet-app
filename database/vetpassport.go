@@ -68,51 +68,45 @@ func GetVetPassportEntityIDByIdempotencyKey(table VetPassportTable, petID uuid.U
 // Vaccination
 // ---------------------------------------------------------------------------
 
+// VaccinationInsert — поля вставляемой строки vaccination. NextPlanID при
+// создании обычно пуст: id прививки нужен настройкам как source_id, поэтому
+// ссылка записывается отдельно (SetVaccinationLinksWith); при переносе
+// локальных данных настройки уже существуют и ссылка задаётся сразу.
+type VaccinationInsert struct {
+	PetID               uuid.UUID
+	UserID              string
+	Name                string
+	AdministeredDate    time.Time
+	AdministeredTime    sql.NullString
+	NextDate            sql.NullTime
+	CompletedAt         sql.NullTime
+	CompletedOn         sql.NullTime
+	PreviousID          uuid.NullUUID
+	Manufacturer        sql.NullString
+	BatchNumber         sql.NullString
+	BatchExpiresOn      sql.NullTime
+	Clinic              sql.NullString
+	Veterinarian        sql.NullString
+	AdministeredEventID uuid.NullUUID
+	NextPlanID          uuid.NullUUID
+	IdempotencyKey      string
+}
+
 // InsertVaccinationWith вставляет прививку на произвольном dbExecutor
 // (обычно — внутри транзакции создания, где вместе с ней создаются факт на
-// дату введения и настройки напоминания). next_plan_id при создании пуст: id
-// прививки нужен настройкам как source_id, поэтому ссылка записывается
-// отдельно (SetVaccinationLinksWith).
-func InsertVaccinationWith(exec dbExecutor, petID uuid.UUID, userID string, req models.CreateVaccinationRequest, administeredEventID uuid.NullUUID, idempotencyKey string) (uuid.UUID, error) {
-	return insertVaccinationWith(exec, petID, userID, req, administeredEventID, uuid.NullUUID{}, sql.NullTime{}, idempotencyKey)
-}
-
-// VaccinationTimeOfDay приводит время суток следующей вакцинации к виду
-// 'HH:MM' (секунды отбрасываются); пустое значение — полночь.
-func VaccinationTimeOfDay(s *string) string {
-	if s == nil || len(*s) < 5 {
-		return "00:00"
-	}
-	return (*s)[:5]
-}
-
-// insertVaccinationWith — то же самое, что InsertVaccination, но принимает
-// произвольный dbExecutor: используется как для обычных запросов (DB), так
-// и внутри транзакции переноса локальных данных (см. ImportLocalData).
-// next_time сохраняется, только если задан next_date (по умолчанию — полночь).
-func insertVaccinationWith(exec dbExecutor, petID uuid.UUID, userID string, req models.CreateVaccinationRequest, administeredEventID, nextPlanID uuid.NullUUID, completedAt sql.NullTime, idempotencyKey string) (uuid.UUID, error) {
-	administeredDate, err := time.Parse("2006-01-02", req.AdministeredDate)
-	if err != nil {
-		return uuid.Nil, err
-	}
-
-	var nextDate sql.NullTime
-	var nextTime sql.NullString
-	if req.NextDate != nil && *req.NextDate != "" {
-		t, err := time.Parse("2006-01-02", *req.NextDate)
-		if err != nil {
-			return uuid.Nil, err
-		}
-		nextDate = sql.NullTime{Time: t, Valid: true}
-		nextTime = sql.NullString{String: VaccinationTimeOfDay(req.NextTime), Valid: true}
-	}
-
+// дату введения и настройки напоминания, либо внутри транзакции переноса
+// локальных данных, см. ImportLocalData).
+func InsertVaccinationWith(exec dbExecutor, v VaccinationInsert) (uuid.UUID, error) {
 	var newID uuid.UUID
-	err = exec.QueryRow(`
-		INSERT INTO vaccination (pet_id, name, administered_date, administered_time, next_date, next_time, completed_at, administered_event_id, next_plan_id, idempotency_key, user_id)
-		VALUES ($1, $2, $3, $4::time, $5, $6::time, $7, $8, $9, $10, $11)
+	err := exec.QueryRow(`
+		INSERT INTO vaccination (pet_id, name, administered_date, administered_time, next_date, completed_at, completed_on,
+		                         previous_vaccination_id, manufacturer, batch_number, batch_expires_on, clinic, veterinarian,
+		                         administered_event_id, next_plan_id, idempotency_key, user_id)
+		VALUES ($1, $2, $3, $4::time, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
 		RETURNING id
-	`, petID, req.Name, administeredDate, VaccinationTimeOfDay(req.AdministeredTime), nextDate, nextTime, completedAt, administeredEventID, nextPlanID, idempotencyKeyToNullString(idempotencyKey), userID).Scan(&newID)
+	`, v.PetID, v.Name, v.AdministeredDate, v.AdministeredTime, v.NextDate, v.CompletedAt, v.CompletedOn,
+		v.PreviousID, v.Manufacturer, v.BatchNumber, v.BatchExpiresOn, v.Clinic, v.Veterinarian,
+		v.AdministeredEventID, v.NextPlanID, idempotencyKeyToNullString(v.IdempotencyKey), v.UserID).Scan(&newID)
 	if err != nil {
 		log.Println("InsertVaccination error:", err)
 		return uuid.Nil, err
@@ -120,13 +114,27 @@ func insertVaccinationWith(exec dbExecutor, petID uuid.UUID, userID string, req 
 	return newID, nil
 }
 
-// vaccinationColumns — столбцы прививки в порядке scanVaccination; время
-// суток следующей вакцинации отдаётся строкой 'HH:MM'.
-const vaccinationColumns = `id, pet_id, name, administered_date, to_char(administered_time, 'HH24:MI'), next_date, to_char(next_time, 'HH24:MI'), completed_at, administered_event_id, next_plan_id, deleted_at`
+// vaccinationColumns — столбцы прививки в порядке scanVaccination (строка
+// vaccination имеет алиас v): время суток отдаётся строкой 'HH24:MI';
+// previous_vaccination_id не отдаётся, если предыдущая мягко удалена;
+// has_successor — есть неудалённое продолжение; время и повтор напоминания на
+// следующую дату берутся из его настроек.
+const vaccinationColumns = `v.id, v.pet_id, v.name, v.administered_date, to_char(v.administered_time, 'HH24:MI'), v.next_date,
+	v.completed_at, v.completed_on,
+	(SELECT prev.id FROM vaccination prev WHERE prev.id = v.previous_vaccination_id AND prev.deleted_at IS NULL),
+	EXISTS (SELECT 1 FROM vaccination succ WHERE succ.previous_vaccination_id = v.id AND succ.deleted_at IS NULL),
+	v.manufacturer, v.batch_number, v.batch_expires_on, v.clinic, v.veterinarian,
+	v.administered_event_id, v.next_plan_id,
+	(SELECT left(np.times[1], 5) FROM reminder_plan np WHERE np.id = v.next_plan_id),
+	(SELECT np.repeat_interval_days FROM reminder_plan np WHERE np.id = v.next_plan_id),
+	v.deleted_at`
 
 func scanVaccination(scan func(dest ...any) error) (models.VaccinationDB, error) {
 	var v models.VaccinationDB
-	err := scan(&v.ID, &v.PetID, &v.Name, &v.AdministeredDate, &v.AdministeredTime, &v.NextDate, &v.NextTime, &v.CompletedAt, &v.AdministeredEventID, &v.NextPlanID, &v.DeletedAt)
+	err := scan(&v.ID, &v.PetID, &v.Name, &v.AdministeredDate, &v.AdministeredTime, &v.NextDate,
+		&v.CompletedAt, &v.CompletedOn, &v.PreviousVaccinationID, &v.HasSuccessor,
+		&v.Manufacturer, &v.BatchNumber, &v.BatchExpiresOn, &v.Clinic, &v.Veterinarian,
+		&v.AdministeredEventID, &v.NextPlanID, &v.NextReminderTime, &v.NextReminderRepeatDays, &v.DeletedAt)
 	return v, err
 }
 
@@ -136,9 +144,9 @@ func scanVaccination(scan func(dest ...any) error) (models.VaccinationDB, error)
 func GetVaccinationsByPetID(petID uuid.UUID, limit, offset int) ([]models.VaccinationDB, error) {
 	rows, err := DB.Query(`
 		SELECT `+vaccinationColumns+`
-		FROM vaccination
-		WHERE pet_id = $1 AND deleted_at IS NULL
-		ORDER BY next_date ASC NULLS LAST, administered_date DESC, created_at DESC
+		FROM vaccination v
+		WHERE v.pet_id = $1 AND v.deleted_at IS NULL
+		ORDER BY v.next_date ASC NULLS LAST, v.administered_date DESC, v.created_at DESC
 		LIMIT $2 OFFSET $3
 	`, petID, limit, offset)
 	if err != nil {
@@ -166,16 +174,46 @@ func GetVaccinationByIDForUpdate(id uuid.UUID) (*models.VaccinationDB, error) {
 func GetVaccinationByIDWith(exec dbExecutor, id uuid.UUID, lock bool) (*models.VaccinationDB, error) {
 	query := `
 		SELECT ` + vaccinationColumns + `
-		FROM vaccination
-		WHERE id = $1 AND deleted_at IS NULL`
+		FROM vaccination v
+		WHERE v.id = $1 AND v.deleted_at IS NULL`
 	if lock {
-		query += ` FOR UPDATE`
+		query += ` FOR UPDATE OF v`
 	}
 	v, err := scanVaccination(exec.QueryRow(query, id).Scan)
 	if err != nil {
 		return nil, err
 	}
 	return &v, nil
+}
+
+// VaccinationChainLink — звено цепочки связанных вакцинаций: питомец записи и
+// её предыдущая вакцинация (без учёта мягкого удаления предыдущей).
+type VaccinationChainLink struct {
+	PetID      uuid.UUID
+	PreviousID uuid.NullUUID
+}
+
+// GetVaccinationChainLinkWith читает звено цепочки неудалённой вакцинации;
+// sql.ErrNoRows — вакцинации нет либо она мягко удалена.
+func GetVaccinationChainLinkWith(exec dbExecutor, id uuid.UUID) (VaccinationChainLink, error) {
+	var link VaccinationChainLink
+	err := exec.QueryRow(`
+		SELECT pet_id, previous_vaccination_id FROM vaccination WHERE id = $1 AND deleted_at IS NULL
+	`, id).Scan(&link.PetID, &link.PreviousID)
+	return link, err
+}
+
+// HasVaccinationSuccessorWith сообщает, что у вакцинации previousID есть
+// неудалённая вакцинация-продолжение, отличная от exceptID (uuid.Nil — любая).
+func HasVaccinationSuccessorWith(exec dbExecutor, previousID, exceptID uuid.UUID) (bool, error) {
+	var exists bool
+	err := exec.QueryRow(`
+		SELECT EXISTS (
+			SELECT 1 FROM vaccination
+			WHERE previous_vaccination_id = $1 AND deleted_at IS NULL AND id <> $2
+		)
+	`, previousID, exceptID).Scan(&exists)
+	return exists, err
 }
 
 // ListVaccinationExtraPlansWith возвращает настройки дополнительных
@@ -212,70 +250,87 @@ func ListVaccinationExtraPlansWith(exec dbExecutor, vaccinationIDs []uuid.UUID, 
 	return plans, rows.Err()
 }
 
-// UpdateVaccinationWith обновляет только переданные поля.
-// administeredEventID/nextPlanID передаются non-nil только когда PATCH
-// создал, заменил либо убрал связанную запись (в том числе Valid=false —
-// очистить ссылку) — иначе существующие значения не трогаются.
-// administeredTime — итоговое administered_time 'HH:MM' (nil — не менять);
-// nextTime и completedAt — итоговые значения next_time/completed_at
-// (Valid=false очищает), non-nil только когда их нужно записать.
-func UpdateVaccinationWith(exec dbExecutor, id uuid.UUID, req models.UpdateVaccinationRequest, administeredEventID, nextPlanID *uuid.NullUUID, administeredTime *string, nextTime *sql.NullString, completedAt *sql.NullTime) error {
+// VaccinationUpdate — изменения строки vaccination при PATCH; nil-поле не
+// меняется. Для nullable-полей значение с Valid=false очищает столбец.
+type VaccinationUpdate struct {
+	Name             *string
+	AdministeredDate *time.Time
+	// AdministeredTime — итоговое administered_time ('HH:MM' либо NULL).
+	AdministeredTime *sql.NullString
+	NextDate         *sql.NullTime
+	CompletedAt      *sql.NullTime
+	CompletedOn      *sql.NullTime
+	PreviousID       *uuid.NullUUID
+	Manufacturer     *sql.NullString
+	BatchNumber      *sql.NullString
+	BatchExpiresOn   *sql.NullTime
+	Clinic           *sql.NullString
+	Veterinarian     *sql.NullString
+	// AdministeredEventID/NextPlanID — non-nil только когда PATCH создал,
+	// заменил либо убрал связанную запись (в том числе Valid=false — очистить
+	// ссылку).
+	AdministeredEventID *uuid.NullUUID
+	NextPlanID          *uuid.NullUUID
+}
+
+// UpdateVaccinationWith обновляет только заданные поля.
+func UpdateVaccinationWith(exec dbExecutor, id uuid.UUID, upd VaccinationUpdate) error {
 	setParts := []string{}
 	args := []any{}
-	argID := 1
 	add := func(field string, value any) {
-		setParts = append(setParts, field+" = $"+strconv.Itoa(argID))
 		args = append(args, value)
-		argID++
+		setParts = append(setParts, field+" = $"+strconv.Itoa(len(args)))
 	}
 
-	if req.Name != nil {
-		add("name", *req.Name)
+	if upd.Name != nil {
+		add("name", *upd.Name)
 	}
-	if req.AdministeredDate != nil {
-		t, err := time.Parse("2006-01-02", *req.AdministeredDate)
-		if err != nil {
-			return err
-		}
-		add("administered_date", t)
+	if upd.AdministeredDate != nil {
+		add("administered_date", *upd.AdministeredDate)
 	}
-	if req.NextDate != nil {
-		if *req.NextDate == "" {
-			add("next_date", sql.NullTime{Valid: false})
-		} else {
-			t, err := time.Parse("2006-01-02", *req.NextDate)
-			if err != nil {
-				return err
-			}
-			add("next_date", sql.NullTime{Time: t, Valid: true})
-		}
+	if upd.AdministeredTime != nil {
+		add("administered_time", *upd.AdministeredTime)
 	}
-	if administeredTime != nil {
-		setParts = append(setParts, "administered_time = $"+strconv.Itoa(argID)+"::time")
-		args = append(args, *administeredTime)
-		argID++
+	if upd.NextDate != nil {
+		add("next_date", *upd.NextDate)
 	}
-	if nextTime != nil {
-		setParts = append(setParts, "next_time = $"+strconv.Itoa(argID)+"::time")
-		args = append(args, *nextTime)
-		argID++
+	if upd.CompletedAt != nil {
+		add("completed_at", *upd.CompletedAt)
 	}
-	if completedAt != nil {
-		add("completed_at", *completedAt)
+	if upd.CompletedOn != nil {
+		add("completed_on", *upd.CompletedOn)
 	}
-	if administeredEventID != nil {
-		add("administered_event_id", *administeredEventID)
+	if upd.PreviousID != nil {
+		add("previous_vaccination_id", *upd.PreviousID)
 	}
-	if nextPlanID != nil {
-		add("next_plan_id", *nextPlanID)
+	if upd.Manufacturer != nil {
+		add("manufacturer", *upd.Manufacturer)
+	}
+	if upd.BatchNumber != nil {
+		add("batch_number", *upd.BatchNumber)
+	}
+	if upd.BatchExpiresOn != nil {
+		add("batch_expires_on", *upd.BatchExpiresOn)
+	}
+	if upd.Clinic != nil {
+		add("clinic", *upd.Clinic)
+	}
+	if upd.Veterinarian != nil {
+		add("veterinarian", *upd.Veterinarian)
+	}
+	if upd.AdministeredEventID != nil {
+		add("administered_event_id", *upd.AdministeredEventID)
+	}
+	if upd.NextPlanID != nil {
+		add("next_plan_id", *upd.NextPlanID)
 	}
 
 	if len(setParts) == 0 {
 		return nil
 	}
 
-	query := fmt.Sprintf(`UPDATE vaccination SET %s WHERE id = $%d`, strings.Join(setParts, ", "), argID)
 	args = append(args, id)
+	query := fmt.Sprintf(`UPDATE vaccination SET %s WHERE id = $%d`, strings.Join(setParts, ", "), len(args))
 	_, err := exec.Exec(query, args...)
 	return err
 }
@@ -289,21 +344,24 @@ func SetVaccinationLinksWith(exec dbExecutor, id uuid.UUID, administeredEventID,
 	return err
 }
 
-// SetVaccinationNextMomentWith записывает next_date и next_time прививки:
-// момент следующей вакцинации, перенесённый из календаря («Изменить все»
-// напоминания на следующую вакцинацию).
-func SetVaccinationNextMomentWith(exec dbExecutor, id uuid.UUID, nextDate time.Time, nextTime string) error {
-	_, err := exec.Exec(`UPDATE vaccination SET next_date = $1, next_time = $2::time WHERE id = $3`,
-		nextDate, VaccinationTimeOfDay(&nextTime), id)
+// SetVaccinationNextDateWith записывает next_date прививки: дата следующей
+// вакцинации, перенесённая из календаря («Изменить все» напоминания на
+// следующую вакцинацию). Заданная next_date делает завершённую прививку снова
+// активной.
+func SetVaccinationNextDateWith(exec dbExecutor, id uuid.UUID, nextDate time.Time) error {
+	_, err := exec.Exec(`UPDATE vaccination SET next_date = $1, completed_at = NULL, completed_on = NULL WHERE id = $2`,
+		nextDate, id)
 	return err
 }
 
-// CompleteVaccinationWith завершает прививку: очищает next_date и next_time
-// и записывает момент завершения (отметка «выполнено» напоминания на
-// следующую вакцинацию).
-func CompleteVaccinationWith(exec dbExecutor, id uuid.UUID, completedAt time.Time) error {
-	_, err := exec.Exec(`UPDATE vaccination SET next_date = NULL, next_time = NULL, completed_at = $1 WHERE id = $2`,
-		completedAt.UTC(), id)
+// CompleteVaccinationWith завершает прививку: очищает next_date и
+// next_plan_id, записывает момент завершения и дату фактического выполнения
+// (отметка «выполнено», отметка в Ветпаспорте, связывание с новой
+// вакцинацией).
+func CompleteVaccinationWith(exec dbExecutor, id uuid.UUID, completedAt time.Time, completedOn time.Time) error {
+	_, err := exec.Exec(`
+		UPDATE vaccination SET next_date = NULL, next_plan_id = NULL, completed_at = $1, completed_on = $2 WHERE id = $3
+	`, completedAt.UTC(), completedOn, id)
 	return err
 }
 
@@ -1027,4 +1085,78 @@ func checkChildFileOwnership(table string, id uuid.UUID, userID string) (AccessC
 		return AccessNone, err
 	}
 	return accessCheckFromRole(role), nil
+}
+
+// nullableText превращает необязательную строку в sql.NullString: nil и
+// пустая строка — NULL.
+func nullableText(s *string) sql.NullString {
+	if s == nil || *s == "" {
+		return sql.NullString{}
+	}
+	return sql.NullString{String: *s, Valid: true}
+}
+
+// nullableDate разбирает необязательную дату YYYY-MM-DD: nil и пустая строка —
+// NULL.
+func nullableDate(s *string) (sql.NullTime, error) {
+	if s == nil || *s == "" {
+		return sql.NullTime{}, nil
+	}
+	t, err := time.Parse("2006-01-02", *s)
+	if err != nil {
+		return sql.NullTime{}, err
+	}
+	return sql.NullTime{Time: t, Valid: true}, nil
+}
+
+// VaccinationTimeOfDay приводит время суток к виду 'HH:MM' (секунды
+// отбрасываются); пустое значение — время не указано (NULL).
+func VaccinationTimeOfDay(s *string) sql.NullString {
+	if s == nil || len(*s) < 5 {
+		return sql.NullString{}
+	}
+	return sql.NullString{String: (*s)[:5], Valid: true}
+}
+
+// VaccinationInsertFromRequest строит поля вставки прививки из тела запроса
+// создания (даты разбираются из YYYY-MM-DD): общая часть создания через API и
+// переноса локальных данных. Ссылки на связанные записи, завершение,
+// предыдущую прививку и ключ идемпотентности вызывающий задаёт сам.
+func VaccinationInsertFromRequest(petID uuid.UUID, userID string, req models.CreateVaccinationRequest) (VaccinationInsert, error) {
+	administeredDate, err := time.Parse("2006-01-02", req.AdministeredDate)
+	if err != nil {
+		return VaccinationInsert{}, err
+	}
+	nextDate, err := nullableDate(req.NextDate)
+	if err != nil {
+		return VaccinationInsert{}, err
+	}
+	batchExpiresOn, err := nullableDate(req.BatchExpiresOn)
+	if err != nil {
+		return VaccinationInsert{}, err
+	}
+	return VaccinationInsert{
+		PetID:            petID,
+		UserID:           userID,
+		Name:             req.Name,
+		AdministeredDate: administeredDate,
+		AdministeredTime: VaccinationTimeOfDay(req.AdministeredTime),
+		NextDate:         nextDate,
+		Manufacturer:     nullableText(req.Manufacturer),
+		BatchNumber:      nullableText(req.BatchNumber),
+		BatchExpiresOn:   batchExpiresOn,
+		Clinic:           nullableText(req.Clinic),
+		Veterinarian:     nullableText(req.Veterinarian),
+	}, nil
+}
+
+// GetVetPassportEntityIDByIdempotencyKeyOrNil — то же, что
+// GetVetPassportEntityIDByIdempotencyKey, но отсутствие записи не ошибка:
+// возвращает uuid.Nil.
+func GetVetPassportEntityIDByIdempotencyKeyOrNil(table VetPassportTable, petID uuid.UUID, idempotencyKey string) (uuid.UUID, error) {
+	id, err := GetVetPassportEntityIDByIdempotencyKey(table, petID, idempotencyKey)
+	if err == sql.ErrNoRows {
+		return uuid.Nil, nil
+	}
+	return id, err
 }
