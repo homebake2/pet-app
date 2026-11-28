@@ -1,14 +1,12 @@
-// Ветпаспорт (медкарта питомца): SQL-слой для 5 pet_id-scoped сущностей —
-// Vaccination, Disease, VetVisit, Allergy, Medication. Паттерн 1-в-1
-// повторяет database/event.go: soft-delete через deleted_at, списки
-// сортированы по "основной" дате по убыванию с пагинацией limit/offset,
-// ownership-проверка для generic-механизма файлов сущностей (см.
-// handlers/files.go) через Check<Entity>FileOwnership.
+// Ветпаспорт (медкарта питомца): общий SQL-слой его сущностей, вакцинации и
+// аллергии; болезни, визиты и лекарства — в disease.go, vet_visit.go и
+// medication.go. Записи удаляются мягко (deleted_at); ownership-проверка для
+// generic-механизма файлов сущностей (см. handlers/files.go) — через
+// Check<Entity>FileOwnership.
 package database
 
 import (
 	"database/sql"
-	"encoding/json"
 	"fmt"
 	"log"
 	"myauthservice/models"
@@ -90,6 +88,53 @@ type VaccinationInsert struct {
 	AdministeredEventID uuid.NullUUID
 	NextPlanID          uuid.NullUUID
 	IdempotencyKey      string
+}
+
+// DiseaseInsertFromRequest строит поля вставки заболевания из проверенного
+// тела запроса создания: общая часть создания через API и переноса локальных
+// данных.
+func DiseaseInsertFromRequest(petID uuid.UUID, userID string, req models.CreateDiseaseRequest) (DiseaseInsert, error) {
+	diagnosedDate, err := time.Parse("2006-01-02", req.DiagnosedDate)
+	if err != nil {
+		return DiseaseInsert{}, err
+	}
+	resolvedDate, err := nullableDate(req.ResolvedDate)
+	if err != nil {
+		return DiseaseInsert{}, err
+	}
+	return DiseaseInsert{
+		PetID:         petID,
+		UserID:        userID,
+		Name:          req.Name,
+		DiagnosedDate: diagnosedDate,
+		Status:        req.Status,
+		IsChronic:     req.IsChronic != nil && *req.IsChronic,
+		ResolvedDate:  resolvedDate,
+		Note:          nullableText(req.Note),
+	}, nil
+}
+
+// VetVisitInsertFromRequest — то же для визита; состояние, факт и ссылки
+// вызывающий задаёт сам.
+func VetVisitInsertFromRequest(petID uuid.UUID, userID string, req models.CreateVetVisitRequest) (VetVisitInsert, error) {
+	visitDate, err := time.Parse("2006-01-02", req.VisitDate)
+	if err != nil {
+		return VetVisitInsert{}, err
+	}
+	var cost sql.NullFloat64
+	if req.Cost != nil {
+		cost = sql.NullFloat64{Float64: *req.Cost, Valid: true}
+	}
+	return VetVisitInsert{
+		PetID:     petID,
+		UserID:    userID,
+		VisitDate: visitDate,
+		VisitTime: TimeOfDayHHMM(req.VisitTime),
+		Reason:    req.Reason,
+		Clinic:    nullableText(req.Clinic),
+		Cost:      cost,
+		Note:      nullableText(req.Note),
+	}, nil
 }
 
 // InsertVaccinationWith вставляет прививку на произвольном dbExecutor
@@ -383,234 +428,6 @@ func CheckVaccinationFileOwnership(id uuid.UUID, userID string) (AccessCheck, er
 }
 
 // ---------------------------------------------------------------------------
-// Disease
-// ---------------------------------------------------------------------------
-
-func InsertDisease(petID uuid.UUID, userID string, req models.CreateDiseaseRequest, idempotencyKey string) (uuid.UUID, error) {
-	return insertDiseaseWith(DB, petID, userID, req, idempotencyKey)
-}
-
-func insertDiseaseWith(exec dbExecutor, petID uuid.UUID, userID string, req models.CreateDiseaseRequest, idempotencyKey string) (uuid.UUID, error) {
-	diagnosedDate, err := time.Parse("2006-01-02", req.DiagnosedDate)
-	if err != nil {
-		return uuid.Nil, err
-	}
-	var newID uuid.UUID
-	err = exec.QueryRow(`
-		INSERT INTO disease (pet_id, name, diagnosed_date, status, note, idempotency_key, user_id)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
-		RETURNING id
-	`, petID, req.Name, diagnosedDate, req.Status, req.Note, idempotencyKeyToNullString(idempotencyKey), userID).Scan(&newID)
-	if err != nil {
-		log.Println("InsertDisease error:", err)
-		return uuid.Nil, err
-	}
-	return newID, nil
-}
-
-func GetDiseasesByPetID(petID uuid.UUID, limit, offset int) ([]models.DiseaseDB, error) {
-	rows, err := DB.Query(`
-		SELECT id, pet_id, name, diagnosed_date, status, note, deleted_at
-		FROM disease
-		WHERE pet_id = $1 AND deleted_at IS NULL
-		ORDER BY diagnosed_date DESC
-		LIMIT $2 OFFSET $3
-	`, petID, limit, offset)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var items []models.DiseaseDB
-	for rows.Next() {
-		var d models.DiseaseDB
-		if err := rows.Scan(&d.ID, &d.PetID, &d.Name, &d.DiagnosedDate, &d.Status, &d.Note, &d.DeletedAt); err != nil {
-			return nil, err
-		}
-		items = append(items, d)
-	}
-	return items, rows.Err()
-}
-
-func GetDiseaseByIDForUpdate(id uuid.UUID) (*models.DiseaseDB, error) {
-	var d models.DiseaseDB
-	err := DB.QueryRow(`
-		SELECT id, pet_id, name, diagnosed_date, status, note, deleted_at
-		FROM disease
-		WHERE id = $1 AND deleted_at IS NULL
-	`, id).Scan(&d.ID, &d.PetID, &d.Name, &d.DiagnosedDate, &d.Status, &d.Note, &d.DeletedAt)
-	if err != nil {
-		return nil, err
-	}
-	return &d, nil
-}
-
-func UpdateDisease(id uuid.UUID, req models.UpdateDiseaseRequest) error {
-	setParts := []string{}
-	args := []any{}
-	argID := 1
-	add := func(field string, value any) {
-		setParts = append(setParts, field+" = $"+strconv.Itoa(argID))
-		args = append(args, value)
-		argID++
-	}
-
-	if req.Name != nil {
-		add("name", *req.Name)
-	}
-	if req.DiagnosedDate != nil {
-		t, err := time.Parse("2006-01-02", *req.DiagnosedDate)
-		if err != nil {
-			return err
-		}
-		add("diagnosed_date", t)
-	}
-	if req.Status != nil {
-		add("status", *req.Status)
-	}
-	if req.Note != nil {
-		if *req.Note == "" {
-			add("note", sql.NullString{Valid: false})
-		} else {
-			add("note", sql.NullString{String: *req.Note, Valid: true})
-		}
-	}
-
-	if len(setParts) == 0 {
-		return nil
-	}
-
-	query := fmt.Sprintf(`UPDATE disease SET %s WHERE id = $%d`, strings.Join(setParts, ", "), argID)
-	args = append(args, id)
-	_, err := DB.Exec(query, args...)
-	return err
-}
-
-func SoftDeleteDisease(id uuid.UUID) error {
-	return softDeleteByID(DB, "disease", id)
-}
-
-func CheckDiseaseFileOwnership(id uuid.UUID, userID string) (AccessCheck, error) {
-	return checkChildFileOwnership("disease", id, userID)
-}
-
-// ---------------------------------------------------------------------------
-// VetVisit
-// ---------------------------------------------------------------------------
-
-func InsertVetVisit(petID uuid.UUID, userID string, req models.CreateVetVisitRequest, idempotencyKey string) (uuid.UUID, error) {
-	return insertVetVisitWith(DB, petID, userID, req, idempotencyKey)
-}
-
-func insertVetVisitWith(exec dbExecutor, petID uuid.UUID, userID string, req models.CreateVetVisitRequest, idempotencyKey string) (uuid.UUID, error) {
-	visitDate, err := time.Parse("2006-01-02", req.VisitDate)
-	if err != nil {
-		return uuid.Nil, err
-	}
-	var newID uuid.UUID
-	err = exec.QueryRow(`
-		INSERT INTO vet_visit (pet_id, visit_date, reason, clinic, note, idempotency_key, user_id)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
-		RETURNING id
-	`, petID, visitDate, req.Reason, req.Clinic, req.Note, idempotencyKeyToNullString(idempotencyKey), userID).Scan(&newID)
-	if err != nil {
-		log.Println("InsertVetVisit error:", err)
-		return uuid.Nil, err
-	}
-	return newID, nil
-}
-
-func GetVetVisitsByPetID(petID uuid.UUID, limit, offset int) ([]models.VetVisitDB, error) {
-	rows, err := DB.Query(`
-		SELECT id, pet_id, visit_date, reason, clinic, note, deleted_at
-		FROM vet_visit
-		WHERE pet_id = $1 AND deleted_at IS NULL
-		ORDER BY visit_date DESC
-		LIMIT $2 OFFSET $3
-	`, petID, limit, offset)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var items []models.VetVisitDB
-	for rows.Next() {
-		var v models.VetVisitDB
-		if err := rows.Scan(&v.ID, &v.PetID, &v.VisitDate, &v.Reason, &v.Clinic, &v.Note, &v.DeletedAt); err != nil {
-			return nil, err
-		}
-		items = append(items, v)
-	}
-	return items, rows.Err()
-}
-
-func GetVetVisitByIDForUpdate(id uuid.UUID) (*models.VetVisitDB, error) {
-	var v models.VetVisitDB
-	err := DB.QueryRow(`
-		SELECT id, pet_id, visit_date, reason, clinic, note, deleted_at
-		FROM vet_visit
-		WHERE id = $1 AND deleted_at IS NULL
-	`, id).Scan(&v.ID, &v.PetID, &v.VisitDate, &v.Reason, &v.Clinic, &v.Note, &v.DeletedAt)
-	if err != nil {
-		return nil, err
-	}
-	return &v, nil
-}
-
-func UpdateVetVisit(id uuid.UUID, req models.UpdateVetVisitRequest) error {
-	setParts := []string{}
-	args := []any{}
-	argID := 1
-	add := func(field string, value any) {
-		setParts = append(setParts, field+" = $"+strconv.Itoa(argID))
-		args = append(args, value)
-		argID++
-	}
-
-	if req.VisitDate != nil {
-		t, err := time.Parse("2006-01-02", *req.VisitDate)
-		if err != nil {
-			return err
-		}
-		add("visit_date", t)
-	}
-	if req.Reason != nil {
-		add("reason", *req.Reason)
-	}
-	if req.Clinic != nil {
-		if *req.Clinic == "" {
-			add("clinic", sql.NullString{Valid: false})
-		} else {
-			add("clinic", sql.NullString{String: *req.Clinic, Valid: true})
-		}
-	}
-	if req.Note != nil {
-		if *req.Note == "" {
-			add("note", sql.NullString{Valid: false})
-		} else {
-			add("note", sql.NullString{String: *req.Note, Valid: true})
-		}
-	}
-
-	if len(setParts) == 0 {
-		return nil
-	}
-
-	query := fmt.Sprintf(`UPDATE vet_visit SET %s WHERE id = $%d`, strings.Join(setParts, ", "), argID)
-	args = append(args, id)
-	_, err := DB.Exec(query, args...)
-	return err
-}
-
-func SoftDeleteVetVisit(id uuid.UUID) error {
-	return softDeleteByID(DB, "vet_visit", id)
-}
-
-func CheckVetVisitFileOwnership(id uuid.UUID, userID string) (AccessCheck, error) {
-	return checkChildFileOwnership("vet_visit", id, userID)
-}
-
-// ---------------------------------------------------------------------------
 // Allergy
 // ---------------------------------------------------------------------------
 
@@ -738,304 +555,6 @@ func CheckAllergyFileOwnership(id uuid.UUID, userID string) (AccessCheck, error)
 }
 
 // ---------------------------------------------------------------------------
-// Medication
-// ---------------------------------------------------------------------------
-
-func InsertMedication(petID uuid.UUID, userID string, req models.CreateMedicationRequest, idempotencyKey string) (uuid.UUID, error) {
-	return insertMedicationWith(DB, petID, userID, req, idempotencyKey)
-}
-
-// InsertMedicationWith — InsertMedication на произвольном dbExecutor
-// (внутри транзакции создания лекарства с набором напоминаний).
-func InsertMedicationWith(exec dbExecutor, petID uuid.UUID, userID string, req models.CreateMedicationRequest, idempotencyKey string) (uuid.UUID, error) {
-	return insertMedicationWith(exec, petID, userID, req, idempotencyKey)
-}
-
-func insertMedicationWith(exec dbExecutor, petID uuid.UUID, userID string, req models.CreateMedicationRequest, idempotencyKey string) (uuid.UUID, error) {
-	weekdaysNS, err := medicationWeekdaysToNullString(req.Weekdays)
-	if err != nil {
-		return uuid.Nil, err
-	}
-	timesNS, err := medicationTimesToNullString(req.Times)
-	if err != nil {
-		return uuid.Nil, err
-	}
-	var intervalDays sql.NullInt64
-	if req.IntervalDays != nil {
-		intervalDays = sql.NullInt64{Int64: int64(*req.IntervalDays), Valid: true}
-	}
-	var startDate sql.NullTime
-	if req.StartDate != nil {
-		t, err := time.Parse("2006-01-02", *req.StartDate)
-		if err != nil {
-			return uuid.Nil, err
-		}
-		startDate = sql.NullTime{Time: t, Valid: true}
-	}
-	var endDate sql.NullTime
-	if req.EndDate != nil {
-		t, err := time.Parse("2006-01-02", *req.EndDate)
-		if err != nil {
-			return uuid.Nil, err
-		}
-		endDate = sql.NullTime{Time: t, Valid: true}
-	}
-	var note sql.NullString
-	if req.Note != nil {
-		note = sql.NullString{String: *req.Note, Valid: true}
-	}
-
-	var newID uuid.UUID
-	err = exec.QueryRow(`
-		INSERT INTO medication (pet_id, name, dosage, frequency_type, weekdays, interval_days, times, start_date, end_date, note, idempotency_key, user_id)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-		RETURNING id
-	`, petID, req.Name, req.Dosage, req.FrequencyType, weekdaysNS, intervalDays, timesNS, startDate, endDate, note, idempotencyKeyToNullString(idempotencyKey), userID).Scan(&newID)
-	if err != nil {
-		log.Println("InsertMedication error:", err)
-		return uuid.Nil, err
-	}
-	return newID, nil
-}
-
-// medicationSelectColumns — общий список колонок для GetMedicationsByPetID /
-// GetMedicationByIDForUpdate, порядок должен совпадать с scanMedicationRow.
-const medicationSelectColumns = `id, pet_id, name, dosage, frequency_type, weekdays, interval_days, times, start_date, end_date, reminder_plan_id, note, deleted_at, created_at`
-
-// scanMedicationRow сканирует одну строку medication (обёртка над
-// *sql.Row.Scan/*sql.Rows.Scan — обе сигнатуры совпадают) и разбирает
-// jsonb-колонки weekdays/times в модельные срезы.
-func scanMedicationRow(scan func(dest ...any) error) (models.MedicationDB, error) {
-	var m models.MedicationDB
-	var weekdaysNS, timesNS sql.NullString
-	err := scan(&m.ID, &m.PetID, &m.Name, &m.Dosage, &m.FrequencyType, &weekdaysNS, &m.IntervalDays, &timesNS, &m.StartDate, &m.EndDate, &m.ReminderPlanID, &m.Note, &m.DeletedAt, &m.CreatedAt)
-	if err != nil {
-		return m, err
-	}
-	if m.Weekdays, err = medicationNullStringToWeekdays(weekdaysNS); err != nil {
-		return m, err
-	}
-	if m.Times, err = medicationNullStringToTimes(timesNS); err != nil {
-		return m, err
-	}
-	return m, nil
-}
-
-// GetMedicationsByPetID возвращает все неудалённые курсы лекарств питомца
-// без сортировки/пагинации на уровне SQL — сортировка по next_dose требует
-// вычисления в Go (см. handlers.GetPetMedicationsHandler), пагинация
-// применяется уже к отсортированному списку.
-func GetMedicationsByPetID(petID uuid.UUID) ([]models.MedicationDB, error) {
-	rows, err := DB.Query(`
-		SELECT `+medicationSelectColumns+`
-		FROM medication
-		WHERE pet_id = $1 AND deleted_at IS NULL
-	`, petID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var items []models.MedicationDB
-	for rows.Next() {
-		m, err := scanMedicationRow(rows.Scan)
-		if err != nil {
-			return nil, err
-		}
-		items = append(items, m)
-	}
-	return items, rows.Err()
-}
-
-func GetMedicationByIDForUpdate(id uuid.UUID) (*models.MedicationDB, error) {
-	return GetMedicationByIDWith(DB, id, false)
-}
-
-// GetMedicationByIDWith — GetMedicationByIDForUpdate на произвольном
-// dbExecutor; lock=true блокирует строку до конца транзакции.
-func GetMedicationByIDWith(exec dbExecutor, id uuid.UUID, lock bool) (*models.MedicationDB, error) {
-	query := `
-		SELECT ` + medicationSelectColumns + `
-		FROM medication
-		WHERE id = $1 AND deleted_at IS NULL`
-	if lock {
-		query += ` FOR UPDATE`
-	}
-	row := exec.QueryRow(query, id)
-	m, err := scanMedicationRow(row.Scan)
-	if err != nil {
-		return nil, err
-	}
-	return &m, nil
-}
-
-// medicationWeekdaysToNullString/medicationTimesToNullString сериализуют
-// nullable jsonb-поля medication.weekdays/medication.times: nil-срез -> SQL
-// NULL (а не JSON "null"), непустой/пустой срез -> jsonb-массив.
-func medicationWeekdaysToNullString(weekdays []int) (sql.NullString, error) {
-	if weekdays == nil {
-		return sql.NullString{}, nil
-	}
-	b, err := json.Marshal(weekdays)
-	if err != nil {
-		return sql.NullString{}, err
-	}
-	return sql.NullString{String: string(b), Valid: true}, nil
-}
-
-func medicationTimesToNullString(times []models.MedicationTimeSlot) (sql.NullString, error) {
-	if times == nil {
-		return sql.NullString{}, nil
-	}
-	b, err := json.Marshal(times)
-	if err != nil {
-		return sql.NullString{}, err
-	}
-	return sql.NullString{String: string(b), Valid: true}, nil
-}
-
-func medicationNullStringToWeekdays(ns sql.NullString) ([]int, error) {
-	if !ns.Valid {
-		return nil, nil
-	}
-	var out []int
-	if err := json.Unmarshal([]byte(ns.String), &out); err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func medicationNullStringToTimes(ns sql.NullString) ([]models.MedicationTimeSlot, error) {
-	if !ns.Valid {
-		return nil, nil
-	}
-	var out []models.MedicationTimeSlot
-	if err := json.Unmarshal([]byte(ns.String), &out); err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func derefMedicationIntSlice(p *[]int) []int {
-	if p == nil {
-		return nil
-	}
-	return *p
-}
-
-func derefMedicationTimesSlice(p *[]models.MedicationTimeSlot) []models.MedicationTimeSlot {
-	if p == nil {
-		return nil
-	}
-	return *p
-}
-
-// UpdateMedicationWith обновляет только явно переданные поля (см.
-// models.OptionalField — поля расписания различают "не менять" и "явно
-// обнулить"). reminder_plan_id этой функцией никогда не трогается —
-// доступно только через SetMedicationReminderPlanIDWith.
-func UpdateMedicationWith(exec dbExecutor, id uuid.UUID, req models.UpdateMedicationRequest) error {
-	setParts := []string{}
-	args := []any{}
-	argID := 1
-	add := func(field string, value any) {
-		setParts = append(setParts, field+" = $"+strconv.Itoa(argID))
-		args = append(args, value)
-		argID++
-	}
-
-	if req.Name != nil {
-		add("name", *req.Name)
-	}
-	if req.Dosage != nil {
-		add("dosage", *req.Dosage)
-	}
-	if req.FrequencyType != nil {
-		add("frequency_type", *req.FrequencyType)
-	}
-	if req.Weekdays.Set {
-		ns, err := medicationWeekdaysToNullString(derefMedicationIntSlice(req.Weekdays.Value))
-		if err != nil {
-			return err
-		}
-		add("weekdays", ns)
-	}
-	if req.IntervalDays.Set {
-		if req.IntervalDays.Value == nil {
-			add("interval_days", sql.NullInt64{})
-		} else {
-			add("interval_days", sql.NullInt64{Int64: int64(*req.IntervalDays.Value), Valid: true})
-		}
-	}
-	if req.Times.Set {
-		ns, err := medicationTimesToNullString(derefMedicationTimesSlice(req.Times.Value))
-		if err != nil {
-			return err
-		}
-		add("times", ns)
-	}
-	if req.StartDate.Set {
-		if req.StartDate.Value == nil {
-			add("start_date", sql.NullTime{})
-		} else {
-			t, err := time.Parse("2006-01-02", *req.StartDate.Value)
-			if err != nil {
-				return err
-			}
-			add("start_date", sql.NullTime{Time: t, Valid: true})
-		}
-	}
-	if req.EndDate.Set {
-		if req.EndDate.Value == nil {
-			add("end_date", sql.NullTime{})
-		} else {
-			t, err := time.Parse("2006-01-02", *req.EndDate.Value)
-			if err != nil {
-				return err
-			}
-			add("end_date", sql.NullTime{Time: t, Valid: true})
-		}
-	}
-	if req.Note != nil {
-		if *req.Note == "" {
-			add("note", sql.NullString{Valid: false})
-		} else {
-			add("note", sql.NullString{String: *req.Note, Valid: true})
-		}
-	}
-
-	if len(setParts) == 0 {
-		return nil
-	}
-
-	query := fmt.Sprintf(`UPDATE medication SET %s WHERE id = $%d`, strings.Join(setParts, ", "), argID)
-	args = append(args, id)
-	_, err := exec.Exec(query, args...)
-	return err
-}
-
-func SoftDeleteMedication(id uuid.UUID) error {
-	return softDeleteByID(DB, "medication", id)
-}
-
-// SoftDeleteMedicationWith — SoftDeleteMedication на произвольном
-// dbExecutor.
-func SoftDeleteMedicationWith(exec dbExecutor, id uuid.UUID) error {
-	return softDeleteByID(exec, "medication", id)
-}
-
-func CheckMedicationFileOwnership(id uuid.UUID, userID string) (AccessCheck, error) {
-	return checkChildFileOwnership("medication", id, userID)
-}
-
-// SetMedicationReminderPlanIDWith записывает ссылку лекарства на настройки
-// напоминания набора приёмов (Valid=false — набора нет).
-func SetMedicationReminderPlanIDWith(exec dbExecutor, id uuid.UUID, planID uuid.NullUUID) error {
-	_, err := exec.Exec(`UPDATE medication SET reminder_plan_id = $1 WHERE id = $2`, planID, id)
-	return err
-}
-
-// ---------------------------------------------------------------------------
 // Общие для всех 5 сущностей ветпаспорта хелперы.
 // ---------------------------------------------------------------------------
 
@@ -1109,9 +628,9 @@ func nullableDate(s *string) (sql.NullTime, error) {
 	return sql.NullTime{Time: t, Valid: true}, nil
 }
 
-// VaccinationTimeOfDay приводит время суток к виду 'HH:MM' (секунды
+// TimeOfDayHHMM приводит время суток к виду 'HH:MM' (секунды
 // отбрасываются); пустое значение — время не указано (NULL).
-func VaccinationTimeOfDay(s *string) sql.NullString {
+func TimeOfDayHHMM(s *string) sql.NullString {
 	if s == nil || len(*s) < 5 {
 		return sql.NullString{}
 	}
@@ -1140,7 +659,7 @@ func VaccinationInsertFromRequest(petID uuid.UUID, userID string, req models.Cre
 		UserID:           userID,
 		Name:             req.Name,
 		AdministeredDate: administeredDate,
-		AdministeredTime: VaccinationTimeOfDay(req.AdministeredTime),
+		AdministeredTime: TimeOfDayHHMM(req.AdministeredTime),
 		NextDate:         nextDate,
 		Manufacturer:     nullableText(req.Manufacturer),
 		BatchNumber:      nullableText(req.BatchNumber),

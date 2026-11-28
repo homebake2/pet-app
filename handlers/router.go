@@ -46,9 +46,9 @@ func NewMux() *http.ServeMux {
 	mux.HandleFunc("/reminders/upcoming", RemindersUpcomingHandler)
 	mux.HandleFunc("/reminders/", ReminderByIDHandler)
 	// Ведпаспорт (медкарта питомца, см. handlers/vetpassport.go): списки/
-	// создание живут в PetByIDHandler (/pet/{id}/vaccinations и т.п., через
-	// petChildResourceHandlers), здесь регистрируются только PATCH/DELETE по
-	// собственному id сущности (и POST/DELETE /medications/{id}/reminders).
+	// создание и /pet/{id}/vetpassport/files живут в PetByIDHandler, здесь —
+	// маршруты по собственному id записи, включая действия
+	// /vet-visits/{id}/complete и /medications/{id}/reminders|finish|resume.
 	// Точный путь /vaccinations/bulk выигрывает у поддерева /vaccinations/.
 	mux.HandleFunc("/vaccinations/bulk", CreateVaccinationBulkHandler)
 	mux.HandleFunc("/vaccinations/", VaccinationByIDHandler)

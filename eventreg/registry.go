@@ -43,6 +43,8 @@ const (
 	FieldDateTime
 	// FieldDate — строка с календарной датой в формате YYYY-MM-DD.
 	FieldDate
+	// FieldTime — строка с временем суток HH:MM (или HH:MM:SS).
+	FieldTime
 )
 
 // Field описывает одно поле объекта value: тип, обязательность и границы.
@@ -582,6 +584,23 @@ var specs = []TypeSpec{
 		// vaccination — применим ко всем видам справочника (ApplicableSpecies: nil).
 	},
 	{
+		// vet_visit — системный тип флоу «Посещения ветеринара»: факт
+		// состоявшегося визита и напоминания запланированного. Создаётся
+		// только этим флоу и импортом локальных данных, привязывается ровно к
+		// одному питомцу и не агрегируется.
+		Type:               "vet_visit",
+		AllowsMultiplePets: false,
+		ValueKind:          KindLabel,
+		Fields: []Field{
+			{Name: "reason", Type: FieldString, Required: true, MinLen: 1, MaxLen: 200},
+			{Name: "clinic", Type: FieldString, MaxLen: 200},
+			// visit_date и visit_time есть только у напоминаний визита.
+			{Name: "visit_date", Type: FieldDate},
+			{Name: "visit_time", Type: FieldTime},
+		},
+		// vet_visit — применим ко всем видам справочника (ApplicableSpecies: nil).
+	},
+	{
 		Type:               "molting",
 		AllowsMultiplePets: true,
 		ValueKind:          KindCategory,
@@ -685,11 +704,11 @@ func AllowsMultiplePets(eventType string) bool {
 	return ok && spec.AllowsMultiplePets
 }
 
-// IsSystemType сообщает, что тип создаётся только системным флоу (Ветпаспорт
-// «Вакцинации») и не принимается ни пользовательскими POST /events и
+// IsSystemType сообщает, что тип создаётся только системным флоу Ветпаспорта
+// («Вакцинации», «Посещения ветеринара») и не принимается ни пользовательскими POST /events и
 // POST /reminder-plans, ни изменением type/value через PATCH.
 func IsSystemType(eventType string) bool {
-	return eventType == "vaccination"
+	return eventType == "vaccination" || eventType == "vet_visit"
 }
 
 // IsValidType сообщает, входит ли значение в справочник типов события.

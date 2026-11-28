@@ -622,8 +622,9 @@ func TestReminder_OwnNotesWinOverPlanNotes(t *testing.T) {
 	petID := createPet(t, tokens.AccessToken, "Барсик")
 
 	createMed := doRequest(t, http.MethodPost, "/pet/"+petID+"/medications?tz=UTC", map[string]any{
-		"name": "Amoxicillin", "dosage": "1 tablet", "frequency_type": "daily",
-		"times":      []map[string]any{{"time": "08:00", "dose_note": "2 пипетки"}, {"time": "20:00"}},
+		"name": "Amoxicillin", "dosage": "1 tablet", "as_needed": false,
+		"stages": []map[string]any{{"frequency_type": "daily",
+			"times": []map[string]any{{"time": "08:00", "dose_note": "2 пипетки"}, {"time": "20:00"}}}},
 		"start_date": futureDate(1), "end_date": futureDate(1), "add_reminders": true,
 	}, tokens.AccessToken)
 	require.Equalf(t, http.StatusCreated, createMed.status, "%s", createMed.body)
@@ -1093,8 +1094,9 @@ func TestReminderPlan_MedicationSourceRules(t *testing.T) {
 	petID := createPet(t, tokens.AccessToken, "Барсик")
 
 	createMed := doRequest(t, http.MethodPost, "/pet/"+petID+"/medications?tz=UTC", map[string]any{
-		"name": "Amoxicillin", "dosage": "1 tablet", "frequency_type": "daily",
-		"times":      []map[string]any{{"time": "08:00", "dose_note": "2 пипетки"}, {"time": "20:00", "dose_note": "1 пипетка"}},
+		"name": "Amoxicillin", "dosage": "1 tablet", "as_needed": false,
+		"stages": []map[string]any{{"frequency_type": "daily",
+			"times": []map[string]any{{"time": "08:00", "dose_note": "2 пипетки"}, {"time": "20:00", "dose_note": "1 пипетка"}}}},
 		"start_date": futureDate(1), "end_date": futureDate(2), "add_reminders": true,
 	}, tokens.AccessToken)
 	require.Equalf(t, http.StatusCreated, createMed.status, "%s", createMed.body)
@@ -1136,25 +1138,17 @@ func TestReminderPlan_MedicationSourceRules(t *testing.T) {
 	}, tokens.AccessToken)
 	require.Equalf(t, http.StatusOK, patch.status, "%s", patch.body)
 
-	list := doRequest(t, http.MethodGet, "/pet/"+petID+"/medications?tz=UTC", nil, tokens.AccessToken)
-	var listBody struct {
-		Items []struct {
-			EndDate *string `json:"end_date"`
-			Times   []struct {
-				Time     string  `json:"time"`
-				DoseNote *string `json:"dose_note"`
-			} `json:"times"`
-		} `json:"items"`
-	}
-	list.decode(t, &listBody)
-	require.Len(t, listBody.Items, 1)
-	require.Equal(t, futureDate(3), *listBody.Items[0].EndDate)
-	require.Len(t, listBody.Items[0].Times, 2)
-	require.Equal(t, "08:00", listBody.Items[0].Times[0].Time)
-	require.NotNil(t, listBody.Items[0].Times[0].DoseNote)
-	require.Equal(t, "2 пипетки", *listBody.Items[0].Times[0].DoseNote)
-	require.Equal(t, "22:00", listBody.Items[0].Times[1].Time)
-	require.Nil(t, listBody.Items[0].Times[1].DoseNote)
+	applied := listMedications(t, tokens.AccessToken, petID)
+	require.Len(t, applied, 1)
+	require.Equal(t, futureDate(3), *applied[0].EndDate)
+	require.Len(t, applied[0].Stages, 1)
+	slots := applied[0].Stages[0].Times
+	require.Len(t, slots, 2)
+	require.Equal(t, "08:00", slots[0].Time)
+	require.NotNil(t, slots[0].DoseNote)
+	require.Equal(t, "2 пипетки", *slots[0].DoseNote)
+	require.Equal(t, "22:00", slots[1].Time)
+	require.Nil(t, slots[1].DoseNote)
 
 	changed := getReminderPlan(t, tokens.AccessToken, planID)
 	require.Len(t, changed.Reminders, 6) // 3 дня x 2 времени

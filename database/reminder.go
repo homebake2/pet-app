@@ -49,7 +49,8 @@ func RunInTx(fn func(tx *sql.Tx) error) error {
 }
 
 // ReminderPlanFull — настройки напоминания вместе с их видимыми (не мягко
-// удалёнными) питомцами и названием источника (лекарства либо вакцинации).
+// удалёнными) питомцами и названием источника (лекарства, вакцинации либо
+// причиной визита).
 type ReminderPlanFull struct {
 	models.ReminderPlanDB
 	Pets        []LinkedPet
@@ -70,7 +71,11 @@ const reminderPlanColumns = `p.id, p.user_id, p.source, p.source_id, p.type, p.v
 
 const reminderPlanJoins = `
 	LEFT JOIN medication med ON p.source = 'medication' AND med.id = p.source_id
-	LEFT JOIN vaccination vac ON p.source IN ('vaccination', 'vaccination_extra') AND vac.id = p.source_id`
+	LEFT JOIN vaccination vac ON p.source IN ('vaccination', 'vaccination_extra') AND vac.id = p.source_id
+	LEFT JOIN vet_visit visit ON p.source = 'vet_visit' AND visit.id = p.source_id`
+
+// reminderSourceTitle — название записи, из которой созданы настройки.
+const reminderSourceTitle = `COALESCE(med.name, vac.name, visit.reason)`
 
 // reminderPlanVisibleClause — условие «у настроек p есть хотя бы один не
 // мягко удалённый питомец».
@@ -95,7 +100,7 @@ func scanReminderPlan(scan func(dest ...any) error, suffix ...any) (models.Remin
 // транзакции.
 func GetReminderPlanForUserWith(exec dbExecutor, planID uuid.UUID, userID string, lock bool) (*ReminderPlanFull, error) {
 	query := `
-		SELECT ` + reminderPlanColumns + `, COALESCE(med.name, vac.name)
+		SELECT ` + reminderPlanColumns + `, ` + reminderSourceTitle + `
 		FROM reminder_plan p` + reminderPlanJoins + `
 		WHERE p.id = $1 AND ` + reminderPlanReadableClause("$2")
 	if lock {
@@ -524,7 +529,7 @@ func uuidColumnWith(exec dbExecutor, query string, args ...any) ([]uuid.UUID, er
 func GetReminderForUserWith(exec dbExecutor, reminderID uuid.UUID, userID string, lock bool) (*ReminderFull, error) {
 	query := `
 		SELECT r.id, r.plan_id, r.remind_at, r.notes, r.closed_at, r.close_reason, r.fact_event_id,
-		       ` + reminderPlanColumns + `, COALESCE(med.name, vac.name)
+		       ` + reminderPlanColumns + `, ` + reminderSourceTitle + `
 		FROM reminder r
 		JOIN reminder_plan p ON p.id = r.plan_id` + reminderPlanJoins + `
 		WHERE r.id = $1 AND ` + reminderPlanReadableClause("$2")
@@ -629,9 +634,11 @@ type ReminderCalendarRow struct {
 	// Pets — видимые питомцы настроек.
 	Pets       []LinkedPet
 	PlanSource string
-	// PlanSourceTitle — название лекарства либо вакцинации; не задано у
-	// настроек manual.
+	// PlanSourceTitle — название лекарства или вакцинации либо причина визита;
+	// не задано у настроек manual.
 	PlanSourceTitle sql.NullString
+	// PlanSourceID — запись, из которой созданы настройки.
+	PlanSourceID uuid.NullUUID
 	// PlanUnclosedCount — число незавершённых напоминаний настроек, включая
 	// само напоминание.
 	PlanUnclosedCount int
@@ -652,7 +659,7 @@ func scanReminderCalendarRows(exec dbExecutor, rows *sql.Rows) ([]ReminderCalend
 		var it ReminderCalendarRow
 		var value []byte
 		if err := rows.Scan(&it.ID, &it.PlanID, &it.RemindAt, &it.ReminderNotes, &it.PlanNotes, &it.Type, &value,
-			&it.PlanSource, &it.PlanSourceTitle, &it.PlanUnclosedCount, &it.AuthorID, &it.RepeatIntervalDays, &it.PlanTZ); err != nil {
+			&it.PlanSource, &it.PlanSourceTitle, &it.PlanUnclosedCount, &it.AuthorID, &it.RepeatIntervalDays, &it.PlanTZ, &it.PlanSourceID); err != nil {
 			return nil, err
 		}
 		it.Value = json.RawMessage(value)
@@ -681,9 +688,9 @@ func scanReminderCalendarRows(exec dbExecutor, rows *sql.Rows) ([]ReminderCalend
 // пользователю доступны все видимые питомцы настроек.
 var reminderCalendarSelect = `
 	SELECT r.id, r.plan_id, r.remind_at, r.notes, p.notes, p.type, p.value,
-	       p.source, COALESCE(med.name, vac.name),
+	       p.source, ` + reminderSourceTitle + `,
 	       (SELECT COUNT(*) FROM reminder o WHERE o.plan_id = p.id AND o.closed_at IS NULL),
-	       p.user_id::text, p.repeat_interval_days, p.tz
+	       p.user_id::text, p.repeat_interval_days, p.tz, p.source_id
 	FROM reminder r
 	JOIN reminder_plan p ON p.id = r.plan_id` + reminderPlanJoins + `
 	WHERE r.closed_at IS NULL

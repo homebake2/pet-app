@@ -163,7 +163,7 @@ func TestPetAccess_InviteAcceptAndRoles(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, resp.status)
 	resp = doRequest(t, http.MethodGet, "/pet/"+petID+"/access", nil, member.token)
 	require.Equal(t, http.StatusForbidden, resp.status)
-	resp = doRequest(t, http.MethodPost, "/pet/"+petID+"/vet-visits", map[string]any{"visit_date": "2024-01-01", "reason": "Осмотр"}, member.token)
+	resp = doRequest(t, http.MethodPost, "/pet/"+petID+"/vet-visits?tz=UTC", map[string]any{"visit_date": "2024-01-01", "reason": "Осмотр"}, member.token)
 	require.Equal(t, http.StatusForbidden, resp.status)
 	resp = doRequest(t, http.MethodPost, "/events", map[string]any{
 		"pet_ids": []string{petID}, "date": "2024-01-01T10:00:00Z", "type": "weight", "value": map[string]any{"amount": 4.2},
@@ -375,7 +375,7 @@ func TestPetAccess_RecordsVisibilityAuthorAndWrite(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, resp.status)
 
 	// Запись Ветпаспорта с автором.
-	resp = doRequest(t, http.MethodPost, "/pet/"+petA+"/vet-visits", map[string]any{"visit_date": "2024-01-01", "reason": "Осмотр"}, full.token)
+	resp = doRequest(t, http.MethodPost, "/pet/"+petA+"/vet-visits?tz=UTC", map[string]any{"visit_date": "2024-01-01", "reason": "Осмотр"}, full.token)
 	require.Equal(t, http.StatusCreated, resp.status)
 	resp = doRequest(t, http.MethodGet, "/pet/"+petA+"/vet-visits", nil, owner.token)
 	require.Equal(t, http.StatusOK, resp.status)

@@ -1,11 +1,14 @@
-// Package handlers: вычисление next_dose лекарства — ближайшего будущего
-// приёма по расписанию лекарства. Сами напоминания набора материализует
-// единый расчёт расписания напоминаний (см. reminder_schedule.go).
+// Расписание лекарства из этапов. Первый этап начинается в start_date, каждый
+// следующий — на следующий день после окончания предыдущего; конец последнего
+// задаёт end_date. Моменты этапа считает общий расчёт расписания напоминаний
+// (см. reminder_schedule.go): интервал every_n_days отсчитывается от первого
+// дня своего этапа.
 package handlers
 
 import (
 	"myauthservice/models"
 	"time"
+	"unicode/utf8"
 )
 
 // isoWeekday возвращает ISO-номер дня недели (пн=1..вс=7) — Go's time.Weekday
@@ -27,89 +30,226 @@ func containsInt(xs []int, v int) bool {
 	return false
 }
 
-// medicationDateMatches проверяет, входит ли календарная дата d в
-// расписание паттерна frequencyType. Не вызывается для
-// frequencyType=as_needed — там расписания нет.
-func medicationDateMatches(frequencyType string, weekdays []int, intervalDays int, startDate, d time.Time) bool {
-	switch frequencyType {
-	case models.MedicationFrequencyDaily:
-		return true
-	case models.MedicationFrequencySpecificDays:
-		return containsInt(weekdays, isoWeekday(d))
-	case models.MedicationFrequencyEveryNDays:
-		if intervalDays <= 0 {
-			return false
-		}
-		days := int(d.Sub(startDate).Hours() / 24)
-		return days >= 0 && days%intervalDays == 0
-	default:
-		return false
-	}
+// calendarDateOf возвращает календарную дату момента t в поясе loc как полночь
+// UTC — тот же вид, что у дат, разобранных из YYYY-MM-DD.
+func calendarDateOf(t time.Time, loc *time.Location) time.Time {
+	local := t.In(loc)
+	return time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, time.UTC)
 }
 
-// medicationScheduleDates перебирает календарные даты начиная со startDate
-// (включительно) по возрастанию, вызывая yield для каждой даты, входящей в
-// расписание, пока yield не вернёт false, либо не будет достигнута endDate,
-// либо не будет исчерпан maxDays (предохранитель от бесконечного перебора).
-func medicationScheduleDates(frequencyType string, weekdays []int, intervalDays int, startDate time.Time, endDate *time.Time, maxDays int, yield func(time.Time) bool) {
-	for i := 0; i < maxDays; i++ {
-		d := startDate.AddDate(0, 0, i)
-		if endDate != nil && d.After(*endDate) {
-			return
-		}
-		if medicationDateMatches(frequencyType, weekdays, intervalDays, startDate, d) {
-			if !yield(d) {
-				return
-			}
-		}
-	}
+// dateOnlyUTC приводит календарную дату из БД к полуночи UTC.
+func dateOnlyUTC(t time.Time) time.Time {
+	return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
 }
 
-// medicationNextDoseLookaheadDays — верхняя граница перебора для
-// вычисления next_dose. В отличие от материализации напоминаний,
-// next_dose не ограничен потолком в 60 напоминаний и должен находить ближайший
-// будущий приём независимо от того, как давно начался курс — поэтому
-// граница шире (~10 лет), но всё ещё конечна, чтобы не зациклиться на
-// некорректных входных данных.
-const medicationNextDoseLookaheadDays = models.MedicationScheduleMaxLookaheadDays * 5
+// medicationWindow — этап расписания вместе с его календарными границами.
+type medicationWindow struct {
+	stage models.MedicationStage
+	start time.Time
+	// end — последний день этапа; nil — без даты окончания (только у
+	// последнего).
+	end *time.Time
+}
 
-// computeMedicationNextDose вычисляет минимальный момент (дата+время)
-// расписания, который >= now, по текущим полям расписания курса. Даты и
-// times расписания — местное время пояса loc: «сегодня» берётся по now в
-// этом поясе, и каждый приём строится как момент местного времени. nil, если
-// frequency_type=as_needed, либо весь рассчитанный график раньше now
-// (актуально для курсов с end_date в прошлом) — см. "Вычисление next_dose".
-func computeMedicationNextDose(frequencyType string, weekdays []int, intervalDays int, times []models.MedicationTimeSlot, startDate time.Time, endDate *time.Time, now time.Time, loc *time.Location) *time.Time {
-	if frequencyType == models.MedicationFrequencyAsNeeded || len(times) == 0 {
+// medicationWindows раскладывает расписание по календарю. У лекарства «по
+// необходимости» этапов нет.
+func medicationWindows(s models.MedicationSchedule) []medicationWindow {
+	if s.AsNeeded || !s.StartDate.Valid {
 		return nil
 	}
+	windows := make([]medicationWindow, 0, len(s.Stages))
+	start := dateOnlyUTC(s.StartDate.Time)
+	for i, stage := range s.Stages {
+		window := medicationWindow{stage: stage, start: start}
+		if i < len(s.Stages)-1 && stage.DurationDays != nil {
+			end := start.AddDate(0, 0, *stage.DurationDays-1)
+			window.end = &end
+			start = end.AddDate(0, 0, 1)
+		} else if s.EndDate.Valid {
+			end := dateOnlyUTC(s.EndDate.Time)
+			window.end = &end
+		}
+		windows = append(windows, window)
+	}
+	return windows
+}
 
-	// Календарные даты расписания хранятся как полночь UTC (см.
-	// parseDateOnly), поэтому и «сегодня» пояса loc приводится к такому же
-	// виду — иначе сравнение с startDate сдвигалось бы на смещение пояса.
-	localNow := now.In(loc)
-	today := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 0, 0, 0, 0, time.UTC)
-	from := startDate
-	if today.After(from) {
-		if frequencyType == models.MedicationFrequencyEveryNDays && intervalDays > 0 {
-			daysSinceStart := int(today.Sub(startDate).Hours() / 24)
-			steps := daysSinceStart / intervalDays
-			from = startDate.AddDate(0, 0, steps*intervalDays)
-		} else {
-			from = today
+// spec — расписание напоминаний этапа: слоты несут дозу по времени приёма как
+// собственную заметку напоминания.
+func (w medicationWindow) spec() reminderScheduleSpec {
+	spec := reminderScheduleSpec{
+		FrequencyType: w.stage.FrequencyType,
+		Weekdays:      w.stage.Weekdays,
+		StartDate:     w.start,
+		EndDate:       w.end,
+	}
+	if w.stage.IntervalDays != nil {
+		spec.IntervalDays = *w.stage.IntervalDays
+	}
+	for _, t := range w.stage.Times {
+		slot := reminderTimeSlot{Time: normalizeTimeOfDay(t.Time)}
+		if t.DoseNote != nil && *t.DoseNote != "" {
+			note := *t.DoseNote
+			slot.Notes = &note
+		}
+		spec.Times = append(spec.Times, slot)
+	}
+	return spec
+}
+
+// currentMedicationWindow возвращает действующий этап: содержащий today, до
+// начала курса — первый, после конца — последний. ok=false без расписания.
+func currentMedicationWindow(s models.MedicationSchedule, today time.Time) (medicationWindow, bool) {
+	windows := medicationWindows(s)
+	if len(windows) == 0 {
+		return medicationWindow{}, false
+	}
+	for _, w := range windows {
+		if w.end == nil || !today.After(*w.end) {
+			return w, true
+		}
+	}
+	return windows[len(windows)-1], true
+}
+
+// medicationMoments возвращает не более limit ближайших моментов расписания
+// строго позже after по всем этапам, пропуская моменты closed.
+func medicationMoments(s models.MedicationSchedule, loc *time.Location, after time.Time, closed map[int64]bool, limit int) []models.ReminderMoment {
+	var moments []models.ReminderMoment
+	for _, w := range medicationWindows(s) {
+		if len(moments) >= limit {
+			break
+		}
+		moments = append(moments, computeReminderMoments(w.spec(), loc, after, closed, limit-len(moments))...)
+	}
+	return moments
+}
+
+// medicationIsCompleted: приём завершён пользователем либо end_date раньше
+// сегодняшней даты в поясе loc.
+func medicationIsCompleted(m models.MedicationDB, loc *time.Location, now time.Time) bool {
+	if m.FinishedOn.Valid {
+		return true
+	}
+	return m.EndDate.Valid && dateOnlyUTC(m.EndDate.Time).Before(calendarDateOf(now, loc))
+}
+
+// medicationNextDose — ближайший момент расписания не раньше now независимо от
+// набора напоминаний; nil у «по необходимости», завершённого курса и без
+// будущих моментов.
+func medicationNextDose(m models.MedicationDB, loc *time.Location, now time.Time) *time.Time {
+	if medicationIsCompleted(m, loc, now) {
+		return nil
+	}
+	// Моменты расписания кратны секунде, поэтому «не раньше now» — это
+	// «строго позже now без одной наносекунды».
+	moments := medicationMoments(m.MedicationSchedule, loc, now.Add(-time.Nanosecond), nil, 1)
+	if len(moments) == 0 {
+		return nil
+	}
+	return &moments[0].RemindAt
+}
+
+// parseMedicationSchedule проверяет схему приёма и приводит её к хранимому
+// виду. Непустая строка — текст ответа 400.
+func parseMedicationSchedule(asNeeded bool, startDate, endDate *string, stages []models.MedicationStage) (models.MedicationSchedule, string) {
+	var schedule models.MedicationSchedule
+	hasStart := startDate != nil && *startDate != ""
+	hasEnd := endDate != nil && *endDate != ""
+
+	if asNeeded {
+		if hasStart || hasEnd || len(stages) > 0 {
+			return schedule, "Поля start_date, end_date и stages недопустимы при as_needed=true"
+		}
+		schedule.AsNeeded = true
+		return schedule, ""
+	}
+
+	if !hasStart {
+		return schedule, "Поле start_date обязательно при as_needed=false"
+	}
+	start, err := parseDateOnly(*startDate)
+	if err != nil {
+		return schedule, "Некорректный формат start_date, ожидается YYYY-MM-DD"
+	}
+	if len(stages) < 1 || len(stages) > models.MedicationMaxStages {
+		return schedule, "Поле stages должно содержать от 1 до 6 этапов"
+	}
+
+	lastStart := start
+	normalized := make([]models.MedicationStage, 0, len(stages))
+	for i, stage := range stages {
+		parsed, msg := parseMedicationStage(stage, i == len(stages)-1)
+		if msg != "" {
+			return schedule, msg
+		}
+		normalized = append(normalized, parsed)
+		if parsed.DurationDays != nil {
+			lastStart = lastStart.AddDate(0, 0, *parsed.DurationDays)
 		}
 	}
 
-	var result *time.Time
-	medicationScheduleDates(frequencyType, weekdays, intervalDays, from, endDate, medicationNextDoseLookaheadDays, func(d time.Time) bool {
-		for _, t := range times {
-			at := localMoment(d, t.Time, loc)
-			if !at.Before(now) {
-				result = &at
-				return false
-			}
+	schedule.StartDate.Time, schedule.StartDate.Valid = start, true
+	schedule.Stages = normalized
+	if hasEnd {
+		end, err := parseDateOnly(*endDate)
+		if err != nil {
+			return schedule, "Некорректный формат end_date, ожидается YYYY-MM-DD"
 		}
-		return true
+		if end.Before(lastStart) {
+			return schedule, "Поле end_date не может быть раньше начала последнего этапа"
+		}
+		schedule.EndDate.Time, schedule.EndDate.Valid = end, true
+	}
+	return schedule, ""
+}
+
+// parseMedicationStage проверяет этап: частота, согласованные с ней поля и
+// времена — по правилам расписания напоминаний (кроме разового), длительность —
+// у всех этапов, кроме последнего.
+func parseMedicationStage(stage models.MedicationStage, last bool) (models.MedicationStage, string) {
+	if stage.FrequencyType == models.ReminderFrequencyOnce {
+		return stage, "Некорректное значение frequency_type этапа"
+	}
+	times := make([]string, 0, len(stage.Times))
+	for _, t := range stage.Times {
+		times = append(times, t.Time)
+	}
+	spec, msg := parseReminderSchedule(reminderScheduleInput{
+		FrequencyType: stage.FrequencyType,
+		Weekdays:      stage.Weekdays,
+		IntervalDays:  stage.IntervalDays,
+		Times:         times,
+		// Дата начала этапа вычисляется из расписания, здесь она не проверяется.
+		StartDate: "2000-01-01",
 	})
-	return result
+	if msg != "" {
+		return stage, msg
+	}
+
+	if last && stage.DurationDays != nil {
+		return stage, "Поле duration_days не задаётся у последнего этапа"
+	}
+	if !last && (stage.DurationDays == nil || *stage.DurationDays < 1 || *stage.DurationDays > models.MedicationMaxStageDays) {
+		return stage, "Поле duration_days обязательно и должно быть в диапазоне 1-365 у всех этапов, кроме последнего"
+	}
+
+	result := models.MedicationStage{
+		FrequencyType: stage.FrequencyType,
+		Weekdays:      spec.Weekdays,
+		IntervalDays:  stage.IntervalDays,
+		DurationDays:  stage.DurationDays,
+		Times:         make([]models.MedicationTimeSlot, 0, len(stage.Times)),
+	}
+	for i, slot := range spec.Times {
+		timeSlot := models.MedicationTimeSlot{Time: slot.Time}
+		if note := stage.Times[i].DoseNote; note != nil && *note != "" {
+			if utf8.RuneCountInString(*note) > models.MedicationDoseNoteMaxLen {
+				return stage, "Поле dose_note превышает допустимую длину"
+			}
+			timeSlot.DoseNote = note
+		}
+		result.Times = append(result.Times, timeSlot)
+	}
+	return result, ""
 }

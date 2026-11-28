@@ -27,7 +27,7 @@ func TestGetUpcomingRemindersHandler_ReturnsValue(t *testing.T) {
 		WithArgs(testUserID, sqlmock.AnyArg(), 64).
 		WillReturnRows(sqlmock.NewRows(reminderCalendarColumns).
 			AddRow(reminderID, planID, time.Date(2030, 1, 1, 8, 0, 0, 0, time.UTC), nil, nil, "vaccination",
-				[]byte(`{"name":"Rabies","vaccination_date":"2030-02-01"}`), "vaccination_extra", "Rabies", 1, testUserID, nil, "UTC"))
+				[]byte(`{"name":"Rabies","vaccination_date":"2030-02-01"}`), "vaccination_extra", "Rabies", 1, testUserID, nil, "UTC", nil))
 	mock.ExpectQuery(`SELECT link\.plan_id, pet\.id, pet\.name, pet\.species\s+FROM reminder_plan_pet link`).
 		WillReturnRows(sqlmock.NewRows([]string{"plan_id", "id", "name", "species"}).
 			AddRow(planID, testPetID, "Rex", "DOG"))

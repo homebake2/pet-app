@@ -98,11 +98,16 @@ func GetDiseaseHandler(w http.ResponseWriter, r *http.Request, id uuid.UUID) {
 			return uuid.Nil, err
 		}
 		return item.PetID, nil
-	}, "Заболевание не найдено")
+	}, diseaseNotFoundMessage)
 	if !ok {
 		return
 	}
-	resp := models.DiseaseDetailResponse{DiseaseResponse: diseaseResponseFromDB(*item, len(files)), Files: files}
+	history, err := database.GetDiseaseHistoryWith(database.DB, []uuid.UUID{id})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, openapi.INTERNALERROR, "Ошибка получения истории заболевания")
+		return
+	}
+	resp := models.DiseaseDetailResponse{DiseaseResponse: diseaseResponseFromDB(*item, history[id], len(files)), Files: files}
 	resp.Author = author
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -116,11 +121,24 @@ func GetVetVisitHandler(w http.ResponseWriter, r *http.Request, id uuid.UUID) {
 			return uuid.Nil, err
 		}
 		return item.PetID, nil
-	}, "Приём не найден")
+	}, vetVisitNotFoundMessage)
 	if !ok {
 		return
 	}
-	resp := models.VetVisitDetailResponse{VetVisitResponse: vetVisitResponseFromDB(*item, len(files)), Files: files}
+	links, err := database.VetVisitDiseaseLinks.VisibleWith(database.DB, []uuid.UUID{id})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, openapi.INTERNALERROR, "Ошибка получения связей визита")
+		return
+	}
+	plans, err := database.ListVetVisitPlansWith(database.DB, []uuid.UUID{id}, false)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, openapi.INTERNALERROR, "Ошибка получения напоминаний визита")
+		return
+	}
+	resp := models.VetVisitDetailResponse{
+		VetVisitResponse: vetVisitResponseFromDB(*item, links[id], groupVetVisitReminders(plans)[id], len(files)),
+		Files:            files,
+	}
 	resp.Author = author
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -148,22 +166,28 @@ func GetMedicationHandler(w http.ResponseWriter, r *http.Request, id uuid.UUID) 
 	if !ok {
 		return
 	}
-	var item *models.MedicationDB
-	files, author, ok := resolveVetPassportDetail(w, r, database.MedicationTable, medicationFileOwnerType, id, func() (uuid.UUID, error) {
-		var err error
-		item, err = database.GetMedicationByIDForUpdate(id)
-		if err != nil {
-			return uuid.Nil, err
-		}
-		return item.PetID, nil
-	}, "Курс лекарств не найден")
+	userID, ok := requireUserID(w, r)
 	if !ok {
 		return
 	}
-	resp := models.MedicationDetailResponse{
-		MedicationResponse: medicationResponseFromDB(*item, len(files), time.Now().UTC(), loc),
-		Files:              files,
+	item, err := database.GetMedicationByIDForUpdate(id)
+	if err != nil {
+		writeVetPassportTxError(w, err, medicationNotFoundMessage, "Ошибка получения курса лекарств")
+		return
 	}
-	resp.Author = author
+	if !resolvePetChildAccess(w, item.PetID, userID, petNeedRead, medicationNotFoundMessage) {
+		return
+	}
+	files, ok := loadVetPassportFiles(w, r, medicationFileOwnerType, id)
+	if !ok {
+		return
+	}
+	responses, err := medicationResponses(userID, item.PetID, []models.MedicationDB{*item}, loc, time.Now().UTC())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, openapi.INTERNALERROR, "Ошибка получения курса лекарств")
+		return
+	}
+	resp := models.MedicationDetailResponse{MedicationResponse: responses[0], Files: files}
+	resp.FilesCount = len(files)
 	writeJSON(w, http.StatusOK, resp)
 }

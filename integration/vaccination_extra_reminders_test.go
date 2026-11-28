@@ -5,6 +5,7 @@ package integration
 import (
 	"net/http"
 	"os"
+	"strings"
 	"testing"
 
 	"myauthservice/database"
@@ -664,7 +665,12 @@ func TestVaccinationExtras_MigrationBackfillsSource(t *testing.T) {
 
 	up, err := os.ReadFile("../database/migrations/000030_reminder_plan_source_vaccination_extra.up.sql")
 	require.NoError(t, err)
-	_, err = database.DB.Exec(string(up))
+	// Выполняется только перенос данных: изменение ограничения source из этой
+	// миграции вернуло бы общую тестовую базу к прежней схеме, в которой нет
+	// более поздних источников.
+	update := strings.Index(string(up), "UPDATE reminder_plan")
+	require.Positive(t, update)
+	_, err = database.DB.Exec(string(up)[update:])
 	require.NoError(t, err)
 
 	require.Equal(t, 1, countRows(t, `SELECT COUNT(*) FROM reminder_plan WHERE source = 'vaccination' AND source_id = $1`, id))

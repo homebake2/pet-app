@@ -201,6 +201,20 @@ func PetByIDHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if len(segments) == 3 && segments[1] == "vetpassport" && segments[2] == "files" {
+		petID, err := uuid.Parse(segments[0])
+		if err != nil {
+			writeError(w, http.StatusBadRequest, openapi.BADREQUEST, "Некорректный id питомца")
+			return
+		}
+		if r.Method != http.MethodGet {
+			writeError(w, http.StatusMethodNotAllowed, openapi.BADREQUEST, "Method not allowed")
+			return
+		}
+		GetVetpassportFilesHandler(w, r, petID)
+		return
+	}
+
 	// Ветпаспорт: /pet/{id}/vaccinations|diseases|vet-visits|allergies|medications
 	// (см. handlers/vetpassport.go) — те же GET (список)/POST (создание), что
 	// и /pet/{id}/events, но для 5 новых pet_id-scoped сущностей.
@@ -301,11 +315,6 @@ func CreatePetHandler(w http.ResponseWriter, r *http.Request) {
 
 	if req.Weight != nil && !isValidWeight(*req.Weight) {
 		writeError(w, http.StatusBadRequest, openapi.VALIDATIONERROR, "Поле weight должно быть в диапазоне 0.001–400")
-		return
-	}
-
-	if req.BodyCondition != nil && !models.IsValidBodyCondition(*req.BodyCondition) {
-		writeError(w, http.StatusBadRequest, openapi.VALIDATIONERROR, "Некорректное значение body_condition")
 		return
 	}
 
@@ -462,7 +471,39 @@ func GetAllPetHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if err := attachPetTasks(userID, petIDs, response.Items); err != nil {
+		writeError(w, http.StatusInternalServerError, openapi.INTERNALERROR, "Не удалось получить напоминания питомцев")
+		return
+	}
+
 	writeJSON(w, http.StatusOK, response)
+}
+
+// attachPetTasks дописывает питомцам списка их дела одним запросом на весь
+// список. petIDs и items идут в одном порядке.
+func attachPetTasks(userID string, petIDs []uuid.UUID, items []models.PetItem) error {
+	now := time.Now().UTC()
+	tasks, err := database.GetPetTasks(userID, petIDs, now, now.Add(models.PetListTaskHorizon))
+	if err != nil {
+		return err
+	}
+	for i, petID := range petIDs {
+		task, found := tasks[petID]
+		if !found {
+			continue
+		}
+		items[i].Task = &models.PetListTask{
+			ReminderID: task.ReminderID.String(),
+			Type:       task.Type,
+			Value:      task.Value,
+			RemindAt:   task.RemindAt.UTC().Format(time.RFC3339),
+		}
+		if task.SourceTitle.Valid {
+			title := task.SourceTitle.String
+			items[i].Task.SourceTitle = &title
+		}
+	}
+	return nil
 }
 
 // GetPetHandler обрабатывает GET /pet/{id}
@@ -596,11 +637,6 @@ func UpdatePetHandler(w http.ResponseWriter, r *http.Request) {
 
 	if req.Weight != nil && !isValidWeight(*req.Weight) {
 		writeError(w, http.StatusBadRequest, openapi.VALIDATIONERROR, "Поле weight должно быть в диапазоне 0.001–400")
-		return
-	}
-
-	if req.BodyCondition != nil && *req.BodyCondition != "" && !models.IsValidBodyCondition(*req.BodyCondition) {
-		writeError(w, http.StatusBadRequest, openapi.VALIDATIONERROR, "Некорректное значение body_condition")
 		return
 	}
 

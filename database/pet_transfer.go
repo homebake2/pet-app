@@ -342,6 +342,9 @@ func AcceptPetTransfer(code string, toUserID string) (petID uuid.UUID, orphanObj
 		if err := transferPetEventsWith(tx, petID, toUserID); err != nil {
 			return err
 		}
+		if err := DisableMedicationRemindersByPetWith(tx, petID); err != nil {
+			return err
+		}
 		orphanObjectKeys, err = UnlinkPetFromReminderPlansWith(tx, petID)
 		if err != nil {
 			return err
@@ -426,7 +429,14 @@ func transferPetEventsWith(exec dbExecutor, petID uuid.UUID, toUserID string) er
 	}
 	if len(detachedIDs) > 0 {
 		// Удалённое событие, общее с другими питомцами отправителя, не
-		// копируется: достаточно отвязать передаваемого питомца.
+		// копируется: достаточно отвязать передаваемого питомца (и его
+		// лекарство, которое уходит вместе с ним).
+		if _, err := exec.Exec(`
+			UPDATE event SET medication_id = NULL
+			WHERE id = ANY($1) AND medication_id IN (SELECT id FROM medication WHERE pet_id = $2)
+		`, pq.Array(detachedIDs), petID); err != nil {
+			return err
+		}
 		if _, err := exec.Exec(`DELETE FROM event_pet WHERE event_id = ANY($1) AND pet_id = $2`, pq.Array(detachedIDs), petID); err != nil {
 			return err
 		}
@@ -445,7 +455,9 @@ func transferPetEventsWith(exec dbExecutor, petID uuid.UUID, toUserID string) er
 func moveEventsWith(exec dbExecutor, eventIDs []uuid.UUID, petID uuid.UUID, toUserID string) error {
 	_, err := exec.Exec(`
 		WITH moved_events AS (
-			UPDATE event SET user_id = $1, idempotency_key = NULL WHERE id = ANY($2)
+			UPDATE event SET user_id = $1, idempotency_key = NULL,
+			       medication_id = (SELECT m.id FROM medication m WHERE m.id = event.medication_id AND m.pet_id = $3)
+			WHERE id = ANY($2)
 		), dropped_links AS (
 			DELETE FROM event_pet WHERE event_id = ANY($2) AND pet_id <> $3
 		)
@@ -470,9 +482,13 @@ func copyEventsForPetWith(exec dbExecutor, eventIDs []uuid.UUID, petID uuid.UUID
 			SELECT m.source_id, m.copy_id
 			FROM unnest($1::uuid[], $2::uuid[]) AS m(source_id, copy_id)
 		), copied_events AS (
-			INSERT INTO event (id, user_id, date_time, type, notes, value, has_time)
-			SELECT c.copy_id, $3, e.date_time, e.type, e.notes, e.value, e.has_time
+			INSERT INTO event (id, user_id, date_time, type, notes, value, has_time, medication_id)
+			SELECT c.copy_id, $3, e.date_time, e.type, e.notes, e.value, e.has_time,
+			       (SELECT m.id FROM medication m WHERE m.id = e.medication_id AND m.pet_id = $4)
 			FROM copies c JOIN event e ON e.id = c.source_id
+		), unlinked_medications AS (
+			UPDATE event SET medication_id = NULL
+			WHERE id = ANY($1) AND medication_id IN (SELECT id FROM medication WHERE pet_id = $4)
 		), copied_links AS (
 			INSERT INTO event_pet (event_id, pet_id, position)
 			SELECT c.copy_id, $4, 1 FROM copies c

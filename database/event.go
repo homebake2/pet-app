@@ -43,9 +43,9 @@ func InsertEvent(userID string, petIDs []uuid.UUID, fields models.EventFields, i
 func InsertEventWith(exec dbExecutor, userID string, petIDs []uuid.UUID, fields models.EventFields, idempotencyKey string) (uuid.UUID, error) {
 	query := `
         INSERT INTO event (
-            user_id, date_time, type, notes, value, idempotency_key, has_time
+            user_id, date_time, type, notes, value, idempotency_key, has_time, medication_id
         ) VALUES (
-            $1, $2, $3, $4, $5, $6, $7
+            $1, $2, $3, $4, $5, $6, $7, $8
         ) RETURNING id
     `
 
@@ -67,7 +67,7 @@ func InsertEventWith(exec dbExecutor, userID string, petIDs []uuid.UUID, fields 
 	var eventID uuid.UUID
 	// value передаётся строкой: столбец event.value имеет тип jsonb, а
 	// []byte драйвер закодировал бы как bytea.
-	err = exec.QueryRow(query, userID, dateTime, fields.Type, notes, string(fields.Value), key, !fields.DateOnly).Scan(&eventID)
+	err = exec.QueryRow(query, userID, dateTime, fields.Type, notes, string(fields.Value), key, !fields.DateOnly, fields.MedicationID).Scan(&eventID)
 	if err != nil {
 		log.Println("InsertEvent error:", err)
 		return uuid.Nil, err
@@ -155,14 +155,21 @@ func InsertEventsWith(exec dbExecutor, userID string, events []EventInsert) ([]u
 	return ids, nil
 }
 
-const eventColumns = `e.id, e.user_id, e.date_time, e.type, e.notes, e.value, e.has_time`
+const eventColumns = `e.id, e.user_id, e.date_time, e.type, e.notes, e.value, e.has_time, e.medication_id`
+
+// scanEvent читает одну строку с колонками eventColumns.
+func scanEvent(scan func(dest ...any) error) (models.EventDB, error) {
+	var e models.EventDB
+	err := scan(&e.ID, &e.UserID, &e.Date, &e.Type, &e.Notes, &e.Value, &e.HasTime, &e.MedicationID)
+	return e, err
+}
 
 func scanEventRows(rows *sql.Rows) ([]models.EventDB, error) {
 	defer rows.Close()
 	var events []models.EventDB
 	for rows.Next() {
-		var eventDB models.EventDB
-		if err := rows.Scan(&eventDB.ID, &eventDB.UserID, &eventDB.Date, &eventDB.Type, &eventDB.Notes, &eventDB.Value, &eventDB.HasTime); err != nil {
+		eventDB, err := scanEvent(rows.Scan)
+		if err != nil {
 			return nil, err
 		}
 		events = append(events, eventDB)
@@ -191,8 +198,7 @@ func withEventPets(exec dbExecutor, events []models.EventDB) ([]EventFull, error
 // eventColumns) и дополняет его видимыми питомцами. sql.ErrNoRows — строки
 // нет.
 func getEventFullOne(exec dbExecutor, query string, args ...any) (*EventFull, error) {
-	var eventDB models.EventDB
-	err := exec.QueryRow(query, args...).Scan(&eventDB.ID, &eventDB.UserID, &eventDB.Date, &eventDB.Type, &eventDB.Notes, &eventDB.Value, &eventDB.HasTime)
+	eventDB, err := scanEvent(exec.QueryRow(query, args...).Scan)
 	if err != nil {
 		return nil, err
 	}
@@ -336,21 +342,34 @@ func GetEventByIDForUpdateWith(exec dbExecutor, eventID uuid.UUID) (*models.Even
 	WHERE e.id = $1 AND e.deleted_at IS NULL
 	`
 
-	var eventDB models.EventDB
-	err := exec.QueryRow(query, eventID).Scan(
-		&eventDB.ID,
-		&eventDB.UserID,
-		&eventDB.Date,
-		&eventDB.Type,
-		&eventDB.Notes,
-		&eventDB.Value,
-		&eventDB.HasTime,
-	)
+	eventDB, err := scanEvent(exec.QueryRow(query, eventID).Scan)
 	if err != nil {
 		return nil, err
 	}
 
 	return &eventDB, nil
+}
+
+// SetEventMedicationWith записывает ссылку события на лекарство; Valid=false
+// снимает связь.
+func SetEventMedicationWith(exec dbExecutor, eventID uuid.UUID, medicationID uuid.NullUUID) error {
+	_, err := exec.Exec(`UPDATE event SET medication_id = $1 WHERE id = $2`, medicationID, eventID)
+	return err
+}
+
+// SetEventsMedicationWith записывает ссылки на лекарства сразу нескольким
+// событиям одним запросом (перенос локальных данных): eventIDs[i] ссылается на
+// medicationIDs[i].
+func SetEventsMedicationWith(exec dbExecutor, eventIDs, medicationIDs []uuid.UUID) error {
+	if len(eventIDs) == 0 {
+		return nil
+	}
+	_, err := exec.Exec(`
+		UPDATE event e SET medication_id = t.medication_id
+		FROM unnest($1::uuid[], $2::uuid[]) AS t(event_id, medication_id)
+		WHERE e.id = t.event_id
+	`, pq.Array(eventIDs), pq.Array(medicationIDs))
+	return err
 }
 
 // DeleteEvent - функция мягкого удаления события (устанавливает deleted_at,
@@ -583,6 +602,8 @@ type PetEventsFilter struct {
 	Search string
 	// Types — типы события; событие подходит, если его тип входит в список.
 	Types []string
+	// MedicationID — только события, связанные с этим лекарством.
+	MedicationID uuid.NullUUID
 	// From — включительная нижняя граница date_time (начало первого дня
 	// периода в часовом поясе клиента); nil — без нижней границы.
 	From *time.Time
@@ -613,7 +634,7 @@ type PetEventTypeCount struct {
 
 // petEventsWhere возвращает условия фильтра (каждое с ведущим AND) и их
 // аргументы; первый плейсхолдер условий получает номер firstIdx. Порядок
-// условий и аргументов фиксирован: search, types, from, to.
+// условий и аргументов фиксирован: search, types, medication_id, from, to.
 func petEventsWhere(f PetEventsFilter, firstIdx int) (string, []any) {
 	var clause strings.Builder
 	var args []any
@@ -633,6 +654,9 @@ func petEventsWhere(f PetEventsFilter, firstIdx int) (string, []any) {
 	}
 	if len(f.Types) > 0 {
 		clause.WriteString("AND e.type = ANY(" + next(pq.Array(f.Types)) + ")\n\t")
+	}
+	if f.MedicationID.Valid {
+		clause.WriteString("AND e.medication_id = " + next(f.MedicationID.UUID) + "\n\t")
 	}
 	if f.From != nil {
 		clause.WriteString("AND (e.has_time AND e.date_time >= " + next(f.From.UTC()) + " OR NOT e.has_time AND e.date_time >= " + next(f.FromDay.UTC()) + ")\n\t")

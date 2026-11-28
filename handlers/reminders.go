@@ -257,6 +257,9 @@ func buildReminderPlanResponse(r *http.Request, viewerID string, plan *database.
 	if err != nil {
 		return models.ReminderPlanResponse{}, err
 	}
+	if err := applyMedicationSchedule(database.DB, &plan.ReminderPlanDB, now); err != nil {
+		return models.ReminderPlanResponse{}, err
+	}
 	author, err := planAuthor(viewerID, plan.ReminderPlanDB, plan.Pets)
 	if err != nil {
 		return models.ReminderPlanResponse{}, err
@@ -644,6 +647,9 @@ func UpdateReminderPlanHandler(w http.ResponseWriter, r *http.Request, planID uu
 			if models.IsVaccinationReminderSource(plan.Source) && spec.FrequencyType != models.ReminderFrequencyOnce {
 				return bad("Напоминание вакцинации допускает только разовое расписание")
 			}
+			if plan.Source == models.ReminderSourceVetVisit && spec.FrequencyType != models.ReminderFrequencyOnce {
+				return bad("Напоминание визита допускает только разовое расписание")
+			}
 		}
 
 		// Итоговый набор питомцев: желаемый (привязка и отвязка) либо
@@ -684,58 +690,42 @@ func UpdateReminderPlanHandler(w http.ResponseWriter, r *http.Request, planID uu
 
 		update := database.ReminderPlanUpdate{Type: req.Type, Value: req.Value, Notes: req.Notes}
 
-		if scheduleGiven && !sameReminderSchedule(spec, plan.ReminderPlanDB, tz) {
-			closed, err := database.ListClosedRemindMomentsWith(tx, planID)
-			if err != nil {
-				return err
-			}
-			// Времена лекарства несут дозу: у времени, оставшегося в списке,
-			// сохраняется его dose_note, у добавленного она пуста.
+		if scheduleGiven {
 			var med *models.MedicationDB
 			if plan.Source == models.ReminderSourceMedication && plan.SourceID.Valid {
 				med, err = database.GetMedicationByIDWith(tx, plan.SourceID.UUID, true)
-				if err != nil && err != sql.ErrNoRows {
+				if err != nil && !errors.Is(err, sql.ErrNoRows) {
 					return err
 				}
-			}
-			if med != nil {
-				for i, slot := range spec.Times {
-					for _, medSlot := range med.Times {
-						if normalizeTimeOfDay(medSlot.Time) == slot.Time && medSlot.DoseNote != nil && *medSlot.DoseNote != "" {
-							note := *medSlot.DoseNote
-							spec.Times[i].Notes = &note
-						}
-					}
+				if med != nil && len(med.Stages) > 1 {
+					return newReminderHTTPError(http.StatusConflict, openapi.CONFLICT, "Расписание лекарства из нескольких этапов меняется только в лекарстве")
 				}
 			}
-
-			moments := computeReminderMoments(spec, loc, now, closed, models.ReminderMaxMomentsPerOperation)
-			if len(moments) == 0 {
-				return bad("Расписание не даёт ни одного момента в будущем")
-			}
-
-			orphanKeys, err = database.DeleteFutureOpenRemindersWith(tx, planID, now)
-			if err != nil {
+			// Расписание набора лекарства сравнивается с тем, что клиент видит:
+			// с действующим этапом лекарства.
+			current := plan.ReminderPlanDB
+			if err := applyMedicationSchedule(tx, &current, now); err != nil {
 				return err
 			}
-			newIDs, err := database.InsertRemindersWith(tx, planID, moments)
-			if err != nil {
-				return err
-			}
-			update.Schedule = planScheduleFromSpec(spec, tz)
 
-			if openFound {
-				_, stillOpen, err := database.GetOpenReminderRemindAtWith(tx, planID, *openReminderID)
+			if !sameReminderSchedule(spec, current, tz) {
+				change := planReschedule{plan: plan.ReminderPlanDB, medication: med, spec: spec, loc: loc, tz: tz, now: now}
+				result, err := change.apply(tx)
 				if err != nil {
 					return err
 				}
-				if !stillOpen {
-					responseReminderID = successorReminderID(moments, newIDs, openRemindAt)
-				}
-			}
+				orphanKeys = result.orphanKeys
+				update.Schedule = result.schedule
 
-			if err := applyScheduleToPlanOwner(tx, plan.ReminderPlanDB, med, spec, loc); err != nil {
-				return err
+				if openFound {
+					_, stillOpen, err := database.GetOpenReminderRemindAtWith(tx, planID, *openReminderID)
+					if err != nil {
+						return err
+					}
+					if !stillOpen {
+						responseReminderID = successorReminderID(result.moments, result.newIDs, openRemindAt)
+					}
+				}
 			}
 		}
 
@@ -782,52 +772,104 @@ func successorReminderID(moments []models.ReminderMoment, newIDs []uuid.UUID, re
 	return &id
 }
 
-// applyScheduleToPlanOwner применяет новое расписание настроек к записи
-// владельца в той же транзакции: лекарство получает поля расписания и
-// времена с сохранёнными дозами, прививка — дату и время суток следующей
-// вакцинации (для напоминания на следующую вакцинацию; у дополнительного
-// напоминания поля прививки не меняются, проверяется только инвариант).
-func applyScheduleToPlanOwner(tx *sql.Tx, plan models.ReminderPlanDB, med *models.MedicationDB, spec reminderScheduleSpec, loc *time.Location) error {
-	switch plan.Source {
-	case models.ReminderSourceMedication:
-		if med == nil {
-			return nil
-		}
-		slots := make([]models.MedicationTimeSlot, 0, len(spec.Times))
-		for _, t := range spec.Times {
-			slot := models.MedicationTimeSlot{Time: t.Time, DoseNote: t.Notes}
-			slots = append(slots, slot)
-		}
-		freq := spec.FrequencyType
-		startDate := spec.StartDate.Format("2006-01-02")
-		req := models.UpdateMedicationRequest{
-			FrequencyType: &freq,
-			Weekdays:      models.OptionalField[[]int]{Set: true},
-			IntervalDays:  models.OptionalField[int]{Set: true},
-			Times:         models.OptionalField[[]models.MedicationTimeSlot]{Set: true, Value: &slots},
-			StartDate:     models.OptionalField[string]{Set: true, Value: &startDate},
-			EndDate:       models.OptionalField[string]{Set: true},
-		}
-		if spec.Weekdays != nil {
-			weekdays := spec.Weekdays
-			req.Weekdays.Value = &weekdays
-		}
-		if spec.FrequencyType == models.ReminderFrequencyEveryNDays {
-			interval := spec.IntervalDays
-			req.IntervalDays.Value = &interval
-		}
-		if spec.EndDate != nil {
-			endDate := spec.EndDate.Format("2006-01-02")
-			req.EndDate.Value = &endDate
-		}
-		return database.UpdateMedicationWith(tx, med.ID, req)
-	case models.ReminderSourceVaccination, models.ReminderSourceVaccinationExtra:
-		if !plan.SourceID.Valid {
-			return nil
-		}
-		return applyScheduleToVaccination(tx, plan, spec, loc)
+// planReschedule — «Изменить все» с новым расписанием: пересоздание
+// напоминаний настроек и применение расписания к записи-владельцу.
+type planReschedule struct {
+	plan models.ReminderPlanDB
+	// medication — лекарство набора (source = medication), заблокированное в
+	// этой транзакции.
+	medication *models.MedicationDB
+	spec       reminderScheduleSpec
+	loc        *time.Location
+	tz         string
+	now        time.Time
+}
+
+type planRescheduleResult struct {
+	// schedule — поля расписания, записываемые в настройки; nil — настройки
+	// уже обновлены.
+	schedule   *database.ReminderPlanSchedule
+	moments    []models.ReminderMoment
+	newIDs     []uuid.UUID
+	orphanKeys []string
+}
+
+func (c planReschedule) apply(tx *sql.Tx) (planRescheduleResult, error) {
+	var result planRescheduleResult
+
+	// У напоминания визита меняется только момент: само напоминание и его
+	// файлы сохраняются.
+	if c.plan.Source == models.ReminderSourceVetVisit {
+		return result, rescheduleVisitPlanFromCalendar(tx, c.plan, c.spec, c.loc, c.tz, c.now)
 	}
-	return nil
+
+	if c.plan.Source == models.ReminderSourceMedication && c.medication != nil {
+		return c.applyToMedication(tx)
+	}
+
+	closed, err := database.ListClosedRemindMomentsWith(tx, c.plan.ID)
+	if err != nil {
+		return result, err
+	}
+	result.moments = computeReminderMoments(c.spec, c.loc, c.now, closed, models.ReminderMaxMomentsPerOperation)
+	if len(result.moments) == 0 {
+		return result, newReminderHTTPError(http.StatusBadRequest, openapi.VALIDATIONERROR, "Расписание не даёт ни одного момента в будущем")
+	}
+	result.orphanKeys, err = database.DeleteFutureOpenRemindersWith(tx, c.plan.ID, c.now)
+	if err != nil {
+		return result, err
+	}
+	result.newIDs, err = database.InsertRemindersWith(tx, c.plan.ID, result.moments)
+	if err != nil {
+		return result, err
+	}
+	result.schedule = planScheduleFromSpec(c.spec, c.tz)
+
+	if models.IsVaccinationReminderSource(c.plan.Source) && c.plan.SourceID.Valid {
+		return result, applyScheduleToVaccination(tx, c.plan, c.spec, c.loc)
+	}
+	return result, nil
+}
+
+// applyToMedication применяет расписание из календаря к лекарству из одного
+// этапа: даты и поля этапа заменяются переданными, у оставшихся времён
+// сохраняется доза, finished_on очищается.
+func (c planReschedule) applyToMedication(tx *sql.Tx) (planRescheduleResult, error) {
+	var result planRescheduleResult
+	doses := make(map[string]*string)
+	for _, stage := range c.medication.Stages {
+		for _, slot := range stage.Times {
+			doses[normalizeTimeOfDay(slot.Time)] = slot.DoseNote
+		}
+	}
+	stage := models.MedicationStage{FrequencyType: c.spec.FrequencyType, Weekdays: c.spec.Weekdays}
+	if c.spec.FrequencyType == models.ReminderFrequencyEveryNDays {
+		interval := c.spec.IntervalDays
+		stage.IntervalDays = &interval
+	}
+	for _, t := range c.spec.Times {
+		stage.Times = append(stage.Times, models.MedicationTimeSlot{Time: t.Time, DoseNote: doses[t.Time]})
+	}
+	schedule := models.MedicationSchedule{
+		StartDate: sql.NullTime{Time: c.spec.StartDate, Valid: true},
+		Stages:    []models.MedicationStage{stage},
+	}
+	if c.spec.EndDate != nil {
+		schedule.EndDate = sql.NullTime{Time: *c.spec.EndDate, Valid: true}
+	}
+
+	var err error
+	result.orphanKeys, result.newIDs, result.moments, err = regenerateMedicationReminders(tx, c.plan.ID, schedule, c.loc, c.now)
+	if err != nil {
+		return result, err
+	}
+	result.schedule, _ = medicationPlanSchedule(schedule, c.loc, c.tz, c.now)
+	enabled := true
+	return result, database.UpdateMedicationWith(tx, c.medication.ID, database.MedicationUpdate{
+		Schedule:         &schedule,
+		FinishedOn:       &sql.NullTime{},
+		RemindersEnabled: &enabled,
+	})
 }
 
 // ---------------------------------------------------------------------------
@@ -844,10 +886,18 @@ func DeleteReminderPlanHandler(w http.ResponseWriter, r *http.Request, planID uu
 
 	var orphanKeys []string
 	err := database.RunInTx(func(tx *sql.Tx) error {
-		if _, err := database.GetReminderPlanForWriteWith(tx, planID, userID, true); err != nil {
+		plan, err := database.GetReminderPlanForWriteWith(tx, planID, userID, true)
+		if err != nil {
 			return err
 		}
-		var err error
+		// «Удалить все» напоминания лекарства — отказ от напоминаний, а не их
+		// исчерпание.
+		if plan.Source == models.ReminderSourceMedication && plan.SourceID.Valid {
+			disabled := false
+			if err := database.UpdateMedicationWith(tx, plan.SourceID.UUID, database.MedicationUpdate{RemindersEnabled: &disabled}); err != nil {
+				return err
+			}
+		}
 		orphanKeys, err = database.DeleteReminderPlanWith(tx, planID)
 		return err
 	})
@@ -904,6 +954,11 @@ func GetReminderHandler(w http.ResponseWriter, r *http.Request, reminderID uuid.
 	}
 	unclosed, err := database.CountOpenRemindersWith(database.DB, full.Plan.ID)
 	if err != nil {
+		writeError(w, http.StatusInternalServerError, openapi.INTERNALERROR, "Ошибка получения напоминания")
+		return
+	}
+
+	if err := applyMedicationSchedule(database.DB, &full.Plan, time.Now().UTC()); err != nil {
 		writeError(w, http.StatusInternalServerError, openapi.INTERNALERROR, "Ошибка получения напоминания")
 		return
 	}
@@ -1046,6 +1101,12 @@ func CompleteReminderHandler(w http.ResponseWriter, r *http.Request, reminderID 
 			return newReminderHTTPError(http.StatusConflict, openapi.CONFLICT, "Напоминание ещё не наступило")
 		}
 
+		// Напоминание визита: факт создаётся не из напоминания, а по визиту.
+		if full.Plan.Source == models.ReminderSourceVetVisit {
+			factEventID, orphanKeys, err = completeVisitReminder(tx, userID, full, done, now)
+			return err
+		}
+
 		reason := models.ReminderCloseSkipped
 		// completedOn — дата фактического выполнения в поясе настроек (для
 		// завершения вакцинации).
@@ -1068,7 +1129,7 @@ func CompleteReminderHandler(w http.ResponseWriter, r *http.Request, reminderID 
 			if hasPerformedDate {
 				var performedTime sql.NullString
 				if hasPerformedTime {
-					performedTime = database.VaccinationTimeOfDay(req.PerformedTime)
+					performedTime = database.TimeOfDayHHMM(req.PerformedTime)
 				}
 				eventDate, hasTime, err := vaccinationFactFields(performedDate, performedTime, planLoc, now, "Дата выполнения не может быть в будущем")
 				if err != nil {
@@ -1076,14 +1137,20 @@ func CompleteReminderHandler(w http.ResponseWriter, r *http.Request, reminderID 
 				}
 				factDate, dateOnly, completedOn = eventDate, !hasTime, performedDate
 			}
+			// Факт приёма напоминания лекарства связан с лекарством.
+			var medicationID uuid.NullUUID
+			if full.Plan.Source == models.ReminderSourceMedication {
+				medicationID = full.Plan.SourceID
+			}
 			// Один факт, привязанный к видимым питомцам настроек на момент
 			// отметки.
 			eventID, err := database.InsertEventWith(tx, userID, petIDsOf(full.Pets), models.EventFields{
-				Date:     factDate.Format(time.RFC3339),
-				Type:     full.Plan.Type,
-				Notes:    notes,
-				Value:    factValue,
-				DateOnly: dateOnly,
+				Date:         factDate.Format(time.RFC3339),
+				Type:         full.Plan.Type,
+				Notes:        notes,
+				Value:        factValue,
+				DateOnly:     dateOnly,
+				MedicationID: medicationID,
 			}, "")
 			if err != nil {
 				return err
@@ -1221,6 +1288,9 @@ func DetachReminderHandler(w http.ResponseWriter, r *http.Request, reminderID uu
 		if models.IsVaccinationReminderSource(full.Plan.Source) {
 			return newReminderHTTPError(http.StatusConflict, openapi.CONFLICT, "Замена напоминания вакцинации недоступна: измените его через «Изменить все»")
 		}
+		if full.Plan.Source == models.ReminderSourceVetVisit {
+			return newReminderHTTPError(http.StatusConflict, openapi.CONFLICT, "Замена напоминания визита недоступна: измените визит или «Изменить все»")
+		}
 		newType := ""
 		var newPetIDs []uuid.UUID
 		if preparedEvent != nil {
@@ -1243,7 +1313,9 @@ func DetachReminderHandler(w http.ResponseWriter, r *http.Request, reminderID uu
 		}
 
 		if preparedEvent != nil {
-			newEventID, err = database.InsertEventWith(tx, userID, preparedEvent.petIDs, preparedEvent.req.Fields(), idempotencyKey)
+			fields := preparedEvent.req.Fields()
+			fields.MedicationID = preparedEvent.medicationID
+			newEventID, err = database.InsertEventWith(tx, userID, preparedEvent.petIDs, fields, idempotencyKey)
 			if err != nil {
 				return err
 			}
@@ -1297,8 +1369,9 @@ func DetachReminderHandler(w http.ResponseWriter, r *http.Request, reminderID uu
 
 // preparedDetachEvent — проверенное тело event запроса замены.
 type preparedDetachEvent struct {
-	req    models.CreateEventRequest
-	petIDs []uuid.UUID
+	req          models.CreateEventRequest
+	petIDs       []uuid.UUID
+	medicationID uuid.NullUUID
 }
 
 // prepareDetachEvent проверяет тело event запроса замены теми же правилами,
@@ -1343,7 +1416,11 @@ func prepareDetachEvent(userID string, req models.CreateEventRequest, now time.T
 	if msg := validateEventForPets(req.Type, req.Value, pets); msg != "" {
 		return nil, bad(msg)
 	}
-	return &preparedDetachEvent{req: req, petIDs: petIDs}, nil
+	medicationID, err := resolveEventMedication(database.DB, req.MedicationID, req.Type, req.Value, petIDs)
+	if err != nil {
+		return nil, err
+	}
+	return &preparedDetachEvent{req: req, petIDs: petIDs, medicationID: medicationID}, nil
 }
 
 // replayDetach отвечает на повтор замены после успешного выполнения:
@@ -1437,7 +1514,12 @@ func GetUpcomingRemindersHandler(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, openapi.INTERNALERROR, "Ошибка получения напоминаний")
 		return
 	}
-	writeJSON(w, http.StatusOK, models.UpcomingRemindersResponse{Items: buildUpcomingItems(rows, pastRepeating, now, limit)})
+	items := buildUpcomingItems(rows, pastRepeating, now, limit)
+	if err := setRemainingAfter(items, rows, now); err != nil {
+		writeError(w, http.StatusInternalServerError, openapi.INTERNALERROR, "Ошибка получения напоминаний")
+		return
+	}
+	writeJSON(w, http.StatusOK, models.UpcomingRemindersResponse{Items: items})
 }
 
 // GetPetUpcomingRemindersHandler обрабатывает

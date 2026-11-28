@@ -214,6 +214,8 @@ type PetEventItem struct {
 	Author *models.EventAuthor `json:"author"`
 	// HasTime отдаётся только как false у события без времени.
 	HasTime *bool `json:"has_time,omitempty"`
+	// MedicationID — лекарство, с которым связано событие.
+	MedicationID *string `json:"medication_id"`
 }
 
 // PetEventTypeCountItem - элемент available_filters.types.
@@ -296,6 +298,15 @@ func parsePetEventsFilter(w http.ResponseWriter, r *http.Request) (filter databa
 			seenTypes[eventType] = true
 			filter.Types = append(filter.Types, eventType)
 		}
+	}
+
+	if raw := query.Get("medication_id"); raw != "" {
+		medicationID, err := uuid.Parse(raw)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, openapi.VALIDATIONERROR, "Некорректный формат medication_id")
+			return filter, "", false
+		}
+		filter.MedicationID = uuid.NullUUID{UUID: medicationID, Valid: true}
 	}
 
 	var fromDate, toDate *time.Time
@@ -412,15 +423,16 @@ func GetPetEventsHandler(w http.ResponseWriter, r *http.Request, petID uuid.UUID
 			notes = &eventDB.Notes.String
 		}
 		items = append(items, PetEventItem{
-			ID:         eventDB.ID.String(),
-			Date:       eventDB.Date.Format(time.RFC3339),
-			Type:       eventDB.Type,
-			Notes:      notes,
-			Value:      eventDB.Value,
-			FilesCount: filesCounts[eventDB.ID],
-			Pets:       database.EventPetRefs(eventFull.Pets),
-			Author:     authors[i],
-			HasTime:    hasTimeFalsePtr(eventDB.HasTime),
+			ID:           eventDB.ID.String(),
+			Date:         eventDB.Date.Format(time.RFC3339),
+			Type:         eventDB.Type,
+			Notes:        notes,
+			Value:        eventDB.Value,
+			FilesCount:   filesCounts[eventDB.ID],
+			Pets:         database.EventPetRefs(eventFull.Pets),
+			Author:       authors[i],
+			HasTime:      hasTimeFalsePtr(eventDB.HasTime),
+			MedicationID: nullUUIDString(eventDB.MedicationID),
 		})
 	}
 
@@ -604,7 +616,14 @@ func CreateEventHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	eventID, err := database.InsertEvent(userID, petIDs, req.Fields(), idempotencyKey)
+	fields := req.Fields()
+	fields.MedicationID, err = resolveEventMedication(database.DB, req.MedicationID, req.Type, req.Value, petIDs)
+	if err != nil {
+		writeReminderTxError(w, err, "Ошибка проверки лекарства события")
+		return
+	}
+
+	eventID, err := database.InsertEvent(userID, petIDs, fields, idempotencyKey)
 	if err != nil {
 		if idempotencyKey != "" && database.IsUniqueViolation(err) {
 			// Гонка параллельных запросов с одним и тем же idempotency key —
@@ -717,13 +736,14 @@ func eventResponseFromDB(eventFull *database.EventFull) models.EventResponse {
 		notes = &eventDB.Notes.String
 	}
 	return models.EventResponse{
-		ID:      eventDB.ID.String(),
-		Date:    eventDB.Date.Format(time.RFC3339),
-		Type:    eventDB.Type,
-		Value:   eventDB.Value,
-		Notes:   notes,
-		Pets:    database.EventPetRefs(eventFull.Pets),
-		HasTime: eventDB.HasTime,
+		ID:           eventDB.ID.String(),
+		Date:         eventDB.Date.Format(time.RFC3339),
+		Type:         eventDB.Type,
+		Value:        eventDB.Value,
+		Notes:        notes,
+		Pets:         database.EventPetRefs(eventFull.Pets),
+		HasTime:      eventDB.HasTime,
+		MedicationID: nullUUIDString(eventDB.MedicationID),
 	}
 }
 
@@ -870,9 +890,16 @@ func UpdateEventHandler(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if desiredIDs != nil {
-			return database.SyncEventPetsWith(tx, eventID, desiredIDs)
+			if err := database.SyncEventPetsWith(tx, eventID, desiredIDs); err != nil {
+				return err
+			}
 		}
-		return nil
+		// Связь с лекарством сохраняется, пока тип, категория и питомцы
+		// события её допускают; изменения прочих полей её не пересматривают.
+		if req.Type == nil && req.Value == nil && desiredIDs == nil {
+			return nil
+		}
+		return dropDisallowedEventMedication(tx, eventDB, effectiveType, effectiveValue, petIDsOf(finalPets))
 	})
 	if err != nil {
 		writeReminderTxError(w, err, "Ошибка при обновлении события")

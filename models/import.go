@@ -20,10 +20,6 @@ type ImportLocalDataPet struct {
 	// BreedCustom — собственное название породы, допустимо только при
 	// breed = "other".
 	BreedCustom *string `json:"breed_custom,omitempty"`
-	// BodyCondition — кондиция тела питомца, опционально (см. «Ведпаспорт —
-	// Backend», паритет сущностей при переносе).
-	BodyCondition *string `json:"body_condition,omitempty"`
-
 	// Профильные поля питомца по видам, опционально (см. «Профильные поля
 	// питомца по видам», паритет сущностей при переносе).
 	Microchipped     *bool    `json:"microchipped,omitempty"`
@@ -40,17 +36,16 @@ type ImportLocalDataPet struct {
 // принимает POST /pet, чтобы переиспользовать вставку без дублирования кода.
 func (p ImportLocalDataPet) ToCreatePetRequest() CreatePetRequest {
 	return CreatePetRequest{
-		Name:          p.Name,
-		Gender:        p.Gender,
-		Species:       p.Species,
-		BirthDate:     p.BirthDate,
-		Color:         p.Color,
-		Sterilized:    p.Sterilized,
-		Habitation:    p.Habitation,
-		Notes:         p.Notes,
-		Breed:         p.Breed,
-		BreedCustom:   p.BreedCustom,
-		BodyCondition: p.BodyCondition,
+		Name:        p.Name,
+		Gender:      p.Gender,
+		Species:     p.Species,
+		BirthDate:   p.BirthDate,
+		Color:       p.Color,
+		Sterilized:  p.Sterilized,
+		Habitation:  p.Habitation,
+		Notes:       p.Notes,
+		Breed:       p.Breed,
+		BreedCustom: p.BreedCustom,
 
 		Microchipped:     p.Microchipped,
 		MicrochipNumber:  p.MicrochipNumber,
@@ -80,6 +75,9 @@ type ImportLocalDataEvent struct {
 	// HasTime — false: событие без времени (Date — календарная дата
 	// YYYY-MM-DDT00:00:00Z); по умолчанию true.
 	HasTime *bool `json:"has_time,omitempty"`
+	// MedicationLocalID — local_id лекарства того же запроса (факт приёма или
+	// покупка).
+	MedicationLocalID *string `json:"medication_local_id,omitempty"`
 }
 
 // DateOnly сообщает, что событие без времени (has_time = false).
@@ -195,7 +193,12 @@ type ImportDisease struct {
 	Name          string  `json:"name"`
 	DiagnosedDate string  `json:"diagnosed_date"`
 	Status        string  `json:"status"`
-	Note          *string `json:"note,omitempty"`
+	IsChronic     *bool   `json:"is_chronic,omitempty"`
+	ResolvedDate  *string `json:"resolved_date,omitempty"`
+	// History — история состояний; без неё сервер записывает текущее
+	// состояние с даты диагноза.
+	History []DiseaseStateChange `json:"history,omitempty"`
+	Note    *string              `json:"note,omitempty"`
 }
 
 func (d ImportDisease) ToCreateDiseaseRequest() CreateDiseaseRequest {
@@ -203,25 +206,39 @@ func (d ImportDisease) ToCreateDiseaseRequest() CreateDiseaseRequest {
 		Name:          d.Name,
 		DiagnosedDate: d.DiagnosedDate,
 		Status:        d.Status,
+		IsChronic:     d.IsChronic,
+		ResolvedDate:  d.ResolvedDate,
 		Note:          d.Note,
 	}
 }
 
 // ImportVetVisit — элемент vet_visits[] в теле запроса POST /import/local-data.
+// Ссылки *_local_id(s) указывают на элементы того же запроса и того же
+// питомца.
 type ImportVetVisit struct {
-	LocalID    string  `json:"local_id"`
-	PetLocalID string  `json:"pet_local_id"`
-	VisitDate  string  `json:"visit_date"`
-	Reason     string  `json:"reason"`
-	Clinic     *string `json:"clinic,omitempty"`
-	Note       *string `json:"note,omitempty"`
+	LocalID              string   `json:"local_id"`
+	PetLocalID           string   `json:"pet_local_id"`
+	VisitDate            string   `json:"visit_date"`
+	VisitTime            *string  `json:"visit_time,omitempty"`
+	Reason               string   `json:"reason"`
+	Clinic               *string  `json:"clinic,omitempty"`
+	Cost                 *float64 `json:"cost,omitempty"`
+	Note                 *string  `json:"note,omitempty"`
+	DiseaseLocalIDs      []string `json:"disease_local_ids,omitempty"`
+	PreviousVisitLocalID *string  `json:"previous_visit_local_id,omitempty"`
+	ReminderPlanLocalIDs []string `json:"reminder_plan_local_ids,omitempty"`
+	CompletedAt          *string  `json:"completed_at,omitempty"`
+	// EventLocalID — факт визита из events[]; только вместе с completed_at.
+	EventLocalID *string `json:"event_local_id,omitempty"`
 }
 
 func (v ImportVetVisit) ToCreateVetVisitRequest() CreateVetVisitRequest {
 	return CreateVetVisitRequest{
 		VisitDate: v.VisitDate,
+		VisitTime: v.VisitTime,
 		Reason:    v.Reason,
 		Clinic:    v.Clinic,
+		Cost:      v.Cost,
 		Note:      v.Note,
 	}
 }
@@ -252,18 +269,20 @@ func (a ImportAllergy) ToCreateAllergyRequest() CreateAllergyRequest {
 // набор напоминаний создан клиентом локально, сервер переносит ровно его, а
 // не рассчитывает расписание заново.
 type ImportMedication struct {
-	LocalID             string               `json:"local_id"`
-	PetLocalID          string               `json:"pet_local_id"`
-	Name                string               `json:"name"`
-	Dosage              string               `json:"dosage"`
-	FrequencyType       string               `json:"frequency_type"`
-	Weekdays            []int                `json:"weekdays,omitempty"`
-	IntervalDays        *int                 `json:"interval_days,omitempty"`
-	Times               []MedicationTimeSlot `json:"times,omitempty"`
-	StartDate           *string              `json:"start_date,omitempty"`
-	EndDate             *string              `json:"end_date,omitempty"`
-	Note                *string              `json:"note,omitempty"`
-	ReminderPlanLocalID *string              `json:"reminder_plan_local_id,omitempty"`
+	LocalID             string            `json:"local_id"`
+	PetLocalID          string            `json:"pet_local_id"`
+	Name                string            `json:"name"`
+	Dosage              string            `json:"dosage"`
+	AsNeeded            *bool             `json:"as_needed"`
+	StartDate           *string           `json:"start_date,omitempty"`
+	Stages              []MedicationStage `json:"stages,omitempty"`
+	EndDate             *string           `json:"end_date,omitempty"`
+	FinishedOn          *string           `json:"finished_on,omitempty"`
+	RemindersEnabled    *bool             `json:"reminders_enabled,omitempty"`
+	DiseaseLocalIDs     []string          `json:"disease_local_ids,omitempty"`
+	VetVisitLocalID     *string           `json:"vet_visit_local_id,omitempty"`
+	Note                *string           `json:"note,omitempty"`
+	ReminderPlanLocalID *string           `json:"reminder_plan_local_id,omitempty"`
 }
 
 // ImportReminder — элемент reminders[] настроек напоминания в теле запроса
@@ -298,15 +317,13 @@ type ImportReminderPlan struct {
 
 func (m ImportMedication) ToCreateMedicationRequest() CreateMedicationRequest {
 	return CreateMedicationRequest{
-		Name:          m.Name,
-		Dosage:        m.Dosage,
-		FrequencyType: m.FrequencyType,
-		Weekdays:      m.Weekdays,
-		IntervalDays:  m.IntervalDays,
-		Times:         m.Times,
-		StartDate:     m.StartDate,
-		EndDate:       m.EndDate,
-		Note:          m.Note,
+		Name:      m.Name,
+		Dosage:    m.Dosage,
+		AsNeeded:  m.AsNeeded,
+		StartDate: m.StartDate,
+		Stages:    m.Stages,
+		EndDate:   m.EndDate,
+		Note:      m.Note,
 	}
 }
 

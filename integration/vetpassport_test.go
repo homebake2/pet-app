@@ -324,7 +324,7 @@ func TestDisease_CRUDHappyPath(t *testing.T) {
 	var created idResponse
 	createResp.decode(t, &created)
 
-	patch := doRequest(t, http.MethodPatch, "/diseases/"+created.ID, map[string]any{"status": "cured"}, tokens.AccessToken)
+	patch := doRequest(t, http.MethodPatch, "/diseases/"+created.ID, map[string]any{"status": "cured", "status_date": "2024-02-01"}, tokens.AccessToken)
 	require.Equal(t, http.StatusNoContent, patch.status)
 
 	list := doRequest(t, http.MethodGet, "/pet/"+petID+"/diseases", nil, tokens.AccessToken)
@@ -367,7 +367,7 @@ func TestVetVisit_CRUDHappyPath(t *testing.T) {
 	tokens := registerUser(t, uniqueLogin(t), "correct-password")
 	petID := createPet(t, tokens.AccessToken, "Барсик")
 
-	createResp := doRequest(t, http.MethodPost, "/pet/"+petID+"/vet-visits", map[string]any{
+	createResp := doRequest(t, http.MethodPost, "/pet/"+petID+"/vet-visits?tz=UTC", map[string]any{
 		"visit_date": "2024-01-01",
 		"reason":     "Annual checkup",
 		"clinic":     "VetClinic",
@@ -376,7 +376,7 @@ func TestVetVisit_CRUDHappyPath(t *testing.T) {
 	var created idResponse
 	createResp.decode(t, &created)
 
-	patch := doRequest(t, http.MethodPatch, "/vet-visits/"+created.ID, map[string]any{"reason": "Follow-up"}, tokens.AccessToken)
+	patch := doRequest(t, http.MethodPatch, "/vet-visits/"+created.ID+"?tz=UTC", map[string]any{"reason": "Follow-up"}, tokens.AccessToken)
 	require.Equal(t, http.StatusNoContent, patch.status)
 
 	del := doRequest(t, http.MethodDelete, "/vet-visits/"+created.ID, nil, tokens.AccessToken)
@@ -395,7 +395,7 @@ func TestVetVisit_MissingReasonRejected(t *testing.T) {
 	tokens := registerUser(t, uniqueLogin(t), "correct-password")
 	petID := createPet(t, tokens.AccessToken, "Барсик")
 
-	resp := doRequest(t, http.MethodPost, "/pet/"+petID+"/vet-visits", map[string]any{
+	resp := doRequest(t, http.MethodPost, "/pet/"+petID+"/vet-visits?tz=UTC", map[string]any{
 		"visit_date": "2024-01-01",
 		"reason":     "",
 	}, tokens.AccessToken)
@@ -453,14 +453,8 @@ func TestMedication_CRUDAndRemindersLifecycle(t *testing.T) {
 	petID := createPet(t, tokens.AccessToken, "Барсик")
 
 	start, end := futureDate(1), futureDate(3)
-	createResp := doRequest(t, http.MethodPost, "/pet/"+petID+"/medications?tz=UTC", map[string]any{
-		"name":           "Amoxicillin",
-		"dosage":         "1 tablet",
-		"frequency_type": "daily",
-		"times":          []map[string]any{{"time": "08:00"}},
-		"start_date":     start,
-		"end_date":       end,
-	}, tokens.AccessToken)
+	createResp := doRequest(t, http.MethodPost, "/pet/"+petID+"/medications?tz=UTC",
+		medicationRequest(start, end, "08:00"), tokens.AccessToken)
 	require.Equalf(t, http.StatusCreated, createResp.status, "%s", createResp.body)
 	var created idResponse
 	createResp.decode(t, &created)
@@ -487,9 +481,10 @@ func TestMedication_CRUDAndRemindersLifecycle(t *testing.T) {
 	require.Equal(t, "Amoxicillin", *plan.SourceTitle)
 	require.Len(t, plan.Reminders, 3)
 
-	// Повторный вызов, пока набор есть, — конфликт.
-	conflictResp := doRequest(t, http.MethodPost, "/medications/"+created.ID+"/reminders?tz=UTC", nil, tokens.AccessToken)
-	require.Equal(t, http.StatusConflict, conflictResp.status)
+	// Повторный вызов, когда добавлять нечего, — 200 без изменений.
+	again := doRequest(t, http.MethodPost, "/medications/"+created.ID+"/reminders?tz=UTC", nil, tokens.AccessToken)
+	require.Equalf(t, http.StatusOK, again.status, "%s", again.body)
+	require.Len(t, getReminderPlan(t, tokens.AccessToken, *medication.ReminderPlanID).Reminders, 3)
 
 	// Напоминания не попадают в события питомца (они — не факты).
 	require.Empty(t, listPetEvents(t, tokens.AccessToken, petID))
@@ -519,9 +514,9 @@ func TestMedication_AsNeeded_NoSchedule(t *testing.T) {
 	petID := createPet(t, tokens.AccessToken, "Барсик")
 
 	createResp := doRequest(t, http.MethodPost, "/pet/"+petID+"/medications?tz=UTC", map[string]any{
-		"name":           "Painkiller",
-		"dosage":         "1 tablet",
-		"frequency_type": "as_needed",
+		"name":      "Painkiller",
+		"dosage":    "1 tablet",
+		"as_needed": true,
 	}, tokens.AccessToken)
 	require.Equalf(t, http.StatusCreated, createResp.status, "%s", createResp.body)
 	var created idResponse
@@ -542,7 +537,7 @@ func TestMedication_TimeZoneRequired(t *testing.T) {
 	tokens := registerUser(t, uniqueLogin(t), "correct-password")
 	petID := createPet(t, tokens.AccessToken, "Барсик")
 
-	body := map[string]any{"name": "Painkiller", "dosage": "1 tablet", "frequency_type": "as_needed"}
+	body := map[string]any{"name": "Painkiller", "dosage": "1 tablet", "as_needed": true}
 	require.Equal(t, http.StatusBadRequest, doUnvalidatedRequest(t, http.MethodPost, "/pet/"+petID+"/medications", body, tokens.AccessToken).status)
 	require.Equal(t, http.StatusBadRequest, doUnvalidatedRequest(t, http.MethodGet, "/pet/"+petID+"/medications", nil, tokens.AccessToken).status)
 
@@ -565,13 +560,16 @@ func TestMedication_PatchRegenerateReminders(t *testing.T) {
 
 	start := futureDate(1)
 	createResp := doRequest(t, http.MethodPost, "/pet/"+petID+"/medications?tz=UTC", map[string]any{
-		"name":           "Amoxicillin",
-		"dosage":         "1 tablet",
-		"frequency_type": "daily",
-		"times":          []map[string]any{{"time": "08:00", "dose_note": "2 пипетки"}},
-		"start_date":     start,
-		"end_date":       futureDate(2),
-		"add_reminders":  true,
+		"name":      "Amoxicillin",
+		"dosage":    "1 tablet",
+		"as_needed": false,
+		"stages": []map[string]any{{
+			"frequency_type": "daily",
+			"times":          []map[string]any{{"time": "08:00", "dose_note": "2 пипетки"}},
+		}},
+		"start_date":    start,
+		"end_date":      futureDate(2),
+		"add_reminders": true,
 	}, tokens.AccessToken)
 	require.Equalf(t, http.StatusCreated, createResp.status, "%s", createResp.body)
 	var created idResponse
@@ -626,7 +624,7 @@ func TestMedication_PatchRegenerateReminders(t *testing.T) {
 
 	// Переход в as_needed при наличии набора без regenerate — 400; с ним —
 	// набор удаляется.
-	asNeeded := map[string]any{"frequency_type": "as_needed", "weekdays": nil, "interval_days": nil, "times": nil, "start_date": nil, "end_date": nil}
+	asNeeded := map[string]any{"as_needed": true}
 	rejected := doRequest(t, http.MethodPatch, "/medications/"+created.ID+"?tz=UTC", asNeeded, tokens.AccessToken)
 	require.Equal(t, http.StatusBadRequest, rejected.status)
 	asNeeded["regenerate_reminders"] = true
@@ -646,11 +644,11 @@ func TestMedication_EmptyNameRejected(t *testing.T) {
 	petID := createPet(t, tokens.AccessToken, "Барсик")
 
 	resp := doRequest(t, http.MethodPost, "/pet/"+petID+"/medications?tz=UTC", map[string]any{
-		"name":           "",
-		"dosage":         "1 tablet",
-		"frequency_type": "daily",
-		"times":          []map[string]any{{"time": "08:00"}},
-		"start_date":     "2024-01-01",
+		"name":       "",
+		"dosage":     "1 tablet",
+		"as_needed":  false,
+		"stages":     []map[string]any{{"frequency_type": "daily", "times": []map[string]any{{"time": "08:00"}}}},
+		"start_date": "2024-01-01",
 	}, tokens.AccessToken)
 	require.Equal(t, http.StatusBadRequest, resp.status)
 }
@@ -662,12 +660,15 @@ func TestMedication_FrequencyFieldConsistencyRejected(t *testing.T) {
 
 	// weekdays недопустим при frequency_type=daily.
 	resp := doRequest(t, http.MethodPost, "/pet/"+petID+"/medications?tz=UTC", map[string]any{
-		"name":           "Amoxicillin",
-		"dosage":         "1 tablet",
-		"frequency_type": "daily",
-		"weekdays":       []int{1, 2},
-		"times":          []map[string]any{{"time": "08:00"}},
-		"start_date":     "2024-01-01",
+		"name":      "Amoxicillin",
+		"dosage":    "1 tablet",
+		"as_needed": false,
+		"stages": []map[string]any{{
+			"frequency_type": "daily",
+			"weekdays":       []int{1, 2},
+			"times":          []map[string]any{{"time": "08:00"}},
+		}},
+		"start_date": "2024-01-01",
 	}, tokens.AccessToken)
 	require.Equal(t, http.StatusBadRequest, resp.status)
 }
@@ -678,14 +679,8 @@ func TestMedication_OwnershipEnforcedOnReminders(t *testing.T) {
 	stranger := registerUser(t, uniqueLogin(t), "correct-password")
 	petID := createPet(t, owner.AccessToken, "Барсик")
 
-	createResp := doRequest(t, http.MethodPost, "/pet/"+petID+"/medications?tz=UTC", map[string]any{
-		"name":           "Amoxicillin",
-		"dosage":         "1 tablet",
-		"frequency_type": "daily",
-		"times":          []map[string]any{{"time": "08:00"}},
-		"start_date":     futureDate(1),
-		"end_date":       futureDate(3),
-	}, owner.AccessToken)
+	createResp := doRequest(t, http.MethodPost, "/pet/"+petID+"/medications?tz=UTC",
+		medicationRequest(futureDate(1), futureDate(3), "08:00"), owner.AccessToken)
 	require.Equal(t, http.StatusCreated, createResp.status)
 	var created idResponse
 	createResp.decode(t, &created)
@@ -697,36 +692,17 @@ func TestMedication_OwnershipEnforcedOnReminders(t *testing.T) {
 	require.Equal(t, http.StatusNotFound, del.status)
 }
 
-// PetBodyCondition проверяет паритет body_condition в существующих
-// POST/PUT /pet эндпоинтах (см. корневой CLAUDE.md, "Ведпаспорт — Backend").
-func TestPet_BodyConditionRoundTrips(t *testing.T) {
+// Кондиция питомца удалена: поле запроса игнорируется и в ответе его нет.
+func TestPet_BodyConditionRemoved(t *testing.T) {
 	resetDB(t)
 	tokens := registerUser(t, uniqueLogin(t), "correct-password")
 
-	createResp := doRequest(t, http.MethodPost, "/pet", map[string]any{
-		"name":           "Барсик",
-		"species":        "cat",
-		"body_condition": "normal",
+	createResp := doUnvalidatedRequest(t, http.MethodPost, "/pet", map[string]any{
+		"name": "Барсик", "species": "cat", "body_condition": "normal",
 	}, tokens.AccessToken)
 	require.Equalf(t, http.StatusCreated, createResp.status, "%s", createResp.body)
-	var pet struct {
-		ID            string  `json:"id"`
-		BodyCondition *string `json:"body_condition"`
-	}
-	createResp.decode(t, &pet)
-	require.NotNil(t, pet.BodyCondition)
-	require.Equal(t, "normal", *pet.BodyCondition)
-
-	update := doRequest(t, http.MethodPut, "/pet/"+pet.ID, map[string]any{
-		"body_condition": "overweight",
-	}, tokens.AccessToken)
-	require.Equalf(t, http.StatusNoContent, update.status, "%s", update.body)
-
-	get := doRequest(t, http.MethodGet, "/pet/"+pet.ID, nil, tokens.AccessToken)
-	require.Equal(t, http.StatusOK, get.status)
-	get.decode(t, &pet)
-	require.NotNil(t, pet.BodyCondition)
-	require.Equal(t, "overweight", *pet.BodyCondition)
+	require.NotContains(t, string(createResp.body), "body_condition")
+	require.Equal(t, 0, countRows(t, `SELECT COUNT(*) FROM information_schema.columns WHERE table_name = 'pet' AND column_name = 'body_condition'`))
 }
 
 // Idempotency-Key на создании сущностей ветпаспорта: повтор с тем же ключом
@@ -746,9 +722,9 @@ func TestVetPassport_IdempotencyKeyDeduplicatesCreate(t *testing.T) {
 	}{
 		{"vaccinations", "?tz=UTC", map[string]any{"name": "Rabies", "administered_date": "2024-01-01", "administered_time": "09:00"}},
 		{"diseases", "", map[string]any{"name": "Otitis", "diagnosed_date": "2024-01-01", "status": "active"}},
-		{"vet-visits", "", map[string]any{"visit_date": "2024-01-01", "reason": "Checkup"}},
+		{"vet-visits", "?tz=UTC", map[string]any{"visit_date": "2024-01-01", "reason": "Checkup"}},
 		{"allergies", "", map[string]any{"allergen": "Chicken", "severity": "mild"}},
-		{"medications", "?tz=UTC", map[string]any{"name": "Drug", "dosage": "1 tab", "frequency_type": "as_needed"}},
+		{"medications", "?tz=UTC", map[string]any{"name": "Drug", "dosage": "1 tab", "as_needed": true}},
 	}
 
 	for _, c := range cases {
@@ -826,9 +802,46 @@ func listPetEvents(t *testing.T, token, petID string) []petEventItem {
 
 type medicationBody struct {
 	ID             string  `json:"id"`
+	Name           string  `json:"name"`
+	AsNeeded       bool    `json:"as_needed"`
 	ReminderPlanID *string `json:"reminder_plan_id"`
 	NextDose       *string `json:"next_dose"`
+	StartDate      *string `json:"start_date"`
 	EndDate        *string `json:"end_date"`
+	FinishedOn     *string `json:"finished_on"`
+	IsCompleted    bool    `json:"is_completed"`
+	LastIntakeAt   *string `json:"last_intake_at"`
+	Reminders      struct {
+		Enabled   bool `json:"enabled"`
+		Remaining int  `json:"remaining"`
+		CanAdd    int  `json:"can_add"`
+	} `json:"reminders"`
+	Stages []struct {
+		FrequencyType string `json:"frequency_type"`
+		DurationDays  *int   `json:"duration_days"`
+		Times         []struct {
+			Time     string  `json:"time"`
+			DoseNote *string `json:"dose_note"`
+		} `json:"times"`
+	} `json:"stages"`
+	DiseaseIDs []string `json:"disease_ids"`
+	VetVisitID *string  `json:"vet_visit_id"`
+}
+
+// medicationRequest — тело создания лекарства с одним ежедневным этапом.
+func medicationRequest(start, end string, times ...string) map[string]any {
+	slots := make([]map[string]any, 0, len(times))
+	for _, t := range times {
+		slots = append(slots, map[string]any{"time": t})
+	}
+	body := map[string]any{
+		"name": "Amoxicillin", "dosage": "1 tablet", "as_needed": false, "start_date": start,
+		"stages": []map[string]any{{"frequency_type": "daily", "times": slots}},
+	}
+	if end != "" {
+		body["end_date"] = end
+	}
+	return body
 }
 
 func listMedications(t *testing.T, token, petID string) []medicationBody {
@@ -1001,15 +1014,9 @@ func TestVetPassport_LinkedRecordsUseClientTimeZone(t *testing.T) {
 			require.Equalf(t, http.StatusNoContent, del.status, "%s", del.body)
 
 			day := futureDate(2)
-			medResp := doRequest(t, http.MethodPost, "/pet/"+petID+"/medications?tz="+tc.tz, map[string]any{
-				"name":           "Amoxicillin",
-				"dosage":         "1 tablet",
-				"frequency_type": "daily",
-				"times":          []map[string]any{{"time": "08:00"}},
-				"start_date":     day,
-				"end_date":       day,
-				"add_reminders":  true,
-			}, tokens.AccessToken)
+			withReminders := medicationRequest(day, day, "08:00")
+			withReminders["add_reminders"] = true
+			medResp := doRequest(t, http.MethodPost, "/pet/"+petID+"/medications?tz="+tc.tz, withReminders, tokens.AccessToken)
 			require.Equalf(t, http.StatusCreated, medResp.status, "%s", medResp.body)
 
 			medications := listMedications(t, tokens.AccessToken, petID)

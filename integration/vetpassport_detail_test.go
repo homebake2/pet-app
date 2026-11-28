@@ -32,9 +32,9 @@ func TestVetPassport_DetailGetReturnsFiles(t *testing.T) {
 	}{
 		{"vaccination", "/vaccinations/", create("/pet/"+petID+"/vaccinations?tz=UTC", map[string]any{"name": "Rabies", "administered_date": "2024-01-01"})},
 		{"disease", "/diseases/", create("/pet/"+petID+"/diseases", map[string]any{"name": "Diabetes", "diagnosed_date": "2024-01-01", "status": "active"})},
-		{"vet visit", "/vet-visits/", create("/pet/"+petID+"/vet-visits", map[string]any{"visit_date": "2024-01-01", "reason": "Checkup"})},
+		{"vet visit", "/vet-visits/", create("/pet/"+petID+"/vet-visits?tz=UTC", map[string]any{"visit_date": "2024-01-01", "reason": "Checkup"})},
 		{"allergy", "/allergies/", create("/pet/"+petID+"/allergies", map[string]any{"allergen": "Pollen", "severity": "mild"})},
-		{"medication", "/medications/", create("/pet/"+petID+"/medications?tz=UTC", map[string]any{"name": "Amoxicillin", "dosage": "1 tablet", "frequency_type": "as_needed"})},
+		{"medication", "/medications/", create("/pet/"+petID+"/medications?tz=UTC", map[string]any{"name": "Amoxicillin", "dosage": "1 tablet", "as_needed": true})},
 	}
 
 	for _, tc := range cases {

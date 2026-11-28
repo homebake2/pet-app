@@ -577,7 +577,8 @@ func TestImportLocalDataHandler_ReminderPlanReferencesRejected(t *testing.T) {
 	medication := func(planRef *string) models.ImportMedication {
 		return models.ImportMedication{
 			LocalID: "med-1", PetLocalID: "local-1", Name: "Нурофен", Dosage: "1 таб",
-			FrequencyType: "as_needed", ReminderPlanLocalID: planRef,
+			AsNeeded: boolPtr(false), StartDate: strPtr("2024-01-01"), Stages: dailyStages("08:00"),
+			ReminderPlanLocalID: planRef,
 		}
 	}
 	vaccination := func(planRef *string) models.ImportVaccination {

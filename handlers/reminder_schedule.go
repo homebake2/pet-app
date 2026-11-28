@@ -118,6 +118,9 @@ func reminderDateMatches(spec reminderScheduleSpec, d time.Time) bool {
 // котором трактуются даты и времена. Времена внутри дня идут по возрастанию,
 // чтобы потолок обрезал расписание с конца, а не в середине дня.
 func computeReminderMoments(spec reminderScheduleSpec, loc *time.Location, now time.Time, closed map[int64]bool, maxMoments int) []models.ReminderMoment {
+	if maxMoments <= 0 {
+		return nil
+	}
 	slots := append([]reminderTimeSlot(nil), spec.Times...)
 	sort.SliceStable(slots, func(i, j int) bool { return slots[i].Time < slots[j].Time })
 
@@ -175,7 +178,7 @@ func computeReminderMoments(spec reminderScheduleSpec, loc *time.Location, now t
 					return moments
 				}
 			}
-		} else if spec.EndDate == nil && !matched && int(d.Sub(spec.StartDate).Hours()/24) >= models.ReminderScheduleNoMatchLookaheadDays {
+		} else if spec.EndDate == nil && !matched && int(d.Sub(first).Hours()/24) >= models.ReminderScheduleNoMatchLookaheadDays {
 			break
 		}
 	}
@@ -315,6 +318,18 @@ func sameReminderSchedule(spec reminderScheduleSpec, plan models.ReminderPlanDB,
 	sort.Strings(specTimes)
 	sort.Strings(planTimes)
 	return strings.Join(specTimes, ",") == strings.Join(planTimes, ",")
+}
+
+func equalIntSlices(a, b []int) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func sortedCopy(xs []int) []int {

@@ -18,6 +18,9 @@ const (
 	// ReminderSourceVaccinationExtra — дополнительное напоминание
 	// вакцинации (source_id = id вакцинации).
 	ReminderSourceVaccinationExtra = "vaccination_extra"
+	// ReminderSourceVetVisit — напоминание запланированного визита
+	// (source_id = id визита).
+	ReminderSourceVetVisit = "vet_visit"
 )
 
 // IsVaccinationReminderSource сообщает, что источник настроек — запись
@@ -270,6 +273,9 @@ type UpcomingReminderItem struct {
 	Value json.RawMessage `json:"value"`
 	// RepeatIndex — 0 у самого напоминания, 1..14 у его повторов.
 	RepeatIndex int `json:"repeat_index"`
+	// RemainingAfter — сколько напоминаний набора лекарства остаётся после
+	// этого, если расписание продолжается дальше созданных и их не больше 5.
+	RemainingAfter *int `json:"remaining_after"`
 }
 
 // UpcomingRemindersResponse — тело ответа GET /reminders/upcoming.

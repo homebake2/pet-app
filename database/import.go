@@ -270,11 +270,8 @@ func ImportLocalData(userID string, req models.ImportLocalDataRequest) (result m
 	}
 
 	// Ведпаспорт: vaccinations/diseases/vet_visits/allergies/medications —
-	// та же схема, что и pets/events выше (local_id -> серверный id), плюс
-	// vaccinations могут ссылаться на уже перенесённые события (см.
-	// importVaccinationEventID) и medications — на event_local_ids для
-	// связывания уже перенесённых local-событий приёма без пересчёта
-	// расписания на сервере (см. models.ImportMedication).
+	// та же схема, что и pets/events выше (local_id -> серверный id); ссылки
+	// между записями разрешаются по этим отображениям в той же транзакции.
 	vaccinationLocalIDToServerID := make(map[string]uuid.UUID, len(req.Vaccinations))
 	for _, v := range req.Vaccinations {
 		petID, ok := localIDToServerID[v.PetLocalID]
@@ -377,7 +374,7 @@ func ImportLocalData(userID string, req models.ImportLocalDataRequest) (result m
 			return result, err
 		}
 		var diseaseID uuid.UUID
-		diseaseID, err = insertDiseaseWith(tx, petID, userID, d.ToCreateDiseaseRequest(), "")
+		diseaseID, err = importDiseaseWith(tx, petID, userID, d)
 		if err != nil {
 			return result, err
 		}
@@ -392,11 +389,25 @@ func ImportLocalData(userID string, req models.ImportLocalDataRequest) (result m
 			return result, err
 		}
 		var vetVisitID uuid.UUID
-		vetVisitID, err = insertVetVisitWith(tx, petID, userID, v.ToCreateVetVisitRequest(), "")
+		vetVisitID, err = importVetVisitWith(tx, petID, userID, v, eventLocalIDToServerID, planLocalIDToServerID, diseaseLocalIDToServerID)
 		if err != nil {
 			return result, err
 		}
 		vetVisitLocalIDToServerID[v.LocalID] = vetVisitID
+	}
+	// Ссылки на предыдущий визит разрешаются после вставки всех визитов.
+	for _, v := range req.VetVisits {
+		if v.PreviousVisitLocalID == nil || *v.PreviousVisitLocalID == "" {
+			continue
+		}
+		var previousID uuid.UUID
+		previousID, err = resolveImportedID(vetVisitLocalIDToServerID, *v.PreviousVisitLocalID, "previous_visit_local_id")
+		if err != nil {
+			return result, err
+		}
+		if err = SetVetVisitPreviousWith(tx, vetVisitLocalIDToServerID[v.LocalID], previousID); err != nil {
+			return result, err
+		}
 	}
 
 	allergyLocalIDToServerID := make(map[string]uuid.UUID, len(req.Allergies))
@@ -422,25 +433,29 @@ func ImportLocalData(userID string, req models.ImportLocalDataRequest) (result m
 			return result, err
 		}
 		var medicationID uuid.UUID
-		medicationID, err = insertMedicationWith(tx, petID, userID, m.ToCreateMedicationRequest(), "")
+		medicationID, err = importMedicationWith(tx, petID, userID, m, planLocalIDToServerID, diseaseLocalIDToServerID, vetVisitLocalIDToServerID)
 		if err != nil {
 			return result, err
 		}
-		if m.ReminderPlanLocalID != nil && *m.ReminderPlanLocalID != "" {
-			planID, found := planLocalIDToServerID[*m.ReminderPlanLocalID]
-			if !found {
-				err = fmt.Errorf("import: reminder_plan_local_id %q не найден среди перенесённых настроек напоминаний (medication)", *m.ReminderPlanLocalID)
-				return result, err
-			}
-			if err = SetMedicationReminderPlanIDWith(tx, medicationID, uuid.NullUUID{UUID: planID, Valid: true}); err != nil {
-				return result, err
-			}
-			err = SetReminderPlanSourceWith(tx, planID, models.ReminderSourceMedication, uuid.NullUUID{UUID: medicationID, Valid: true})
-			if err != nil {
-				return result, err
-			}
-		}
 		medicationLocalIDToServerID[m.LocalID] = medicationID
+	}
+
+	// Ссылки событий на лекарства записываются после вставки лекарств.
+	var linkedEventIDs, linkedMedicationIDs []uuid.UUID
+	for _, event := range req.Events {
+		if event.MedicationLocalID == nil || *event.MedicationLocalID == "" {
+			continue
+		}
+		var medicationID uuid.UUID
+		medicationID, err = resolveImportedID(medicationLocalIDToServerID, *event.MedicationLocalID, "medication_local_id")
+		if err != nil {
+			return result, err
+		}
+		linkedEventIDs = append(linkedEventIDs, eventLocalIDToServerID[event.LocalID])
+		linkedMedicationIDs = append(linkedMedicationIDs, medicationID)
+	}
+	if err = SetEventsMedicationWith(tx, linkedEventIDs, linkedMedicationIDs); err != nil {
+		return result, err
 	}
 
 	if err = tx.Commit(); err != nil {
@@ -548,17 +563,6 @@ func importVaccinationEventID(eventLocalID *string, eventLocalIDToServerID map[s
 	return uuid.NullUUID{UUID: serverID, Valid: true}, nil
 }
 
-// truncateLabel обрезает строку до maxLen рун — см.
-// handlers/vetpassport.go:truncateRunes (та же логика, продублирована здесь
-// по причине слоения пакетов, см. importVaccinationEventID).
-func truncateLabel(s string, maxLen int) string {
-	r := []rune(s)
-	if len(r) <= maxLen {
-		return s
-	}
-	return string(r[:maxLen])
-}
-
 // resolveImportedPetIDs разрешает ссылки pet_local_ids элемента запроса в
 // серверные id перенесённых питомцев, сохраняя порядок. owner — вид элемента
 // для сообщения об ошибке.
@@ -644,4 +648,160 @@ func insertImportedReminderPlan(exec dbExecutor, userID string, petIDs []uuid.UU
 		return uuid.Nil, nil, err
 	}
 	return planID, reminderIDs, nil
+}
+
+// resolveImportedID разрешает ссылку *_local_id на элемент того же запроса.
+// Ссылки уже проверены обработчиком; ошибка здесь — рассинхрон проверки и
+// вставки.
+func resolveImportedID(ids map[string]uuid.UUID, localID, field string) (uuid.UUID, error) {
+	id, ok := ids[localID]
+	if !ok {
+		return uuid.Nil, fmt.Errorf("import: %s %q не найден среди перенесённых записей", field, localID)
+	}
+	return id, nil
+}
+
+func resolveImportedIDs(ids map[string]uuid.UUID, localIDs []string, field string) ([]uuid.UUID, error) {
+	result := make([]uuid.UUID, 0, len(localIDs))
+	for _, localID := range localIDs {
+		id, err := resolveImportedID(ids, localID, field)
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, id)
+	}
+	return result, nil
+}
+
+// importDiseaseWith вставляет заболевание вместе с историей состояний; без
+// присланной истории записывается текущее состояние с даты диагноза.
+func importDiseaseWith(tx dbExecutor, petID uuid.UUID, userID string, d models.ImportDisease) (uuid.UUID, error) {
+	insert, err := DiseaseInsertFromRequest(petID, userID, d.ToCreateDiseaseRequest())
+	if err != nil {
+		return uuid.Nil, err
+	}
+	id, err := InsertDiseaseWith(tx, insert)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	history := d.History
+	if len(history) == 0 {
+		history = []models.DiseaseStateChange{{Status: d.Status, Date: d.DiagnosedDate}}
+	}
+	for _, change := range history {
+		date, err := time.Parse("2006-01-02", change.Date)
+		if err != nil {
+			return uuid.Nil, err
+		}
+		if err := AddDiseaseStateWith(tx, id, change.Status, date); err != nil {
+			return uuid.Nil, err
+		}
+	}
+	return id, nil
+}
+
+// importVetVisitWith вставляет визит с его состоянием, фактом, болезнями и
+// настройками напоминаний.
+func importVetVisitWith(tx dbExecutor, petID uuid.UUID, userID string, v models.ImportVetVisit, eventIDs, planIDs, diseaseIDs map[string]uuid.UUID) (uuid.UUID, error) {
+	insert, err := VetVisitInsertFromRequest(petID, userID, v.ToCreateVetVisitRequest())
+	if err != nil {
+		return uuid.Nil, err
+	}
+	if v.CompletedAt != nil && *v.CompletedAt != "" {
+		completedAt, err := time.Parse(time.RFC3339, *v.CompletedAt)
+		if err != nil {
+			return uuid.Nil, err
+		}
+		insert.CompletedAt = sql.NullTime{Time: completedAt.UTC(), Valid: true}
+	}
+	if v.EventLocalID != nil && *v.EventLocalID != "" {
+		eventID, err := resolveImportedID(eventIDs, *v.EventLocalID, "event_local_id")
+		if err != nil {
+			return uuid.Nil, err
+		}
+		insert.EventID = uuid.NullUUID{UUID: eventID, Valid: true}
+	}
+	id, err := InsertVetVisitWith(tx, insert)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	diseases, err := resolveImportedIDs(diseaseIDs, v.DiseaseLocalIDs, "disease_local_ids")
+	if err != nil {
+		return uuid.Nil, err
+	}
+	if err := VetVisitDiseaseLinks.InsertWith(tx, id, diseases); err != nil {
+		return uuid.Nil, err
+	}
+	plans, err := resolveImportedIDs(planIDs, v.ReminderPlanLocalIDs, "reminder_plan_local_ids")
+	if err != nil {
+		return uuid.Nil, err
+	}
+	for _, planID := range plans {
+		if err := SetReminderPlanSourceWith(tx, planID, models.ReminderSourceVetVisit, uuid.NullUUID{UUID: id, Valid: true}); err != nil {
+			return uuid.Nil, err
+		}
+	}
+	return id, nil
+}
+
+// importMedicationWith вставляет лекарство с его связями; набор напоминаний
+// переносится как есть, расписание не пересчитывается.
+func importMedicationWith(tx dbExecutor, petID uuid.UUID, userID string, m models.ImportMedication, planIDs, diseaseIDs, vetVisitIDs map[string]uuid.UUID) (uuid.UUID, error) {
+	asNeeded := m.AsNeeded != nil && *m.AsNeeded
+	startDate, err := nullableDate(m.StartDate)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	endDate, err := nullableDate(m.EndDate)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	finishedOn, err := nullableDate(m.FinishedOn)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	insert := MedicationInsert{
+		PetID:  petID,
+		UserID: userID,
+		Name:   m.Name,
+		Dosage: m.Dosage,
+		MedicationSchedule: models.MedicationSchedule{
+			AsNeeded:  asNeeded,
+			StartDate: startDate,
+			EndDate:   endDate,
+			Stages:    m.Stages,
+		},
+		FinishedOn:       finishedOn,
+		RemindersEnabled: !asNeeded && m.RemindersEnabled != nil && *m.RemindersEnabled,
+		Note:             nullableText(m.Note),
+	}
+	if m.VetVisitLocalID != nil && *m.VetVisitLocalID != "" {
+		visitID, err := resolveImportedID(vetVisitIDs, *m.VetVisitLocalID, "vet_visit_local_id")
+		if err != nil {
+			return uuid.Nil, err
+		}
+		insert.VetVisitID = uuid.NullUUID{UUID: visitID, Valid: true}
+	}
+	id, err := InsertMedicationWith(tx, insert)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	diseases, err := resolveImportedIDs(diseaseIDs, m.DiseaseLocalIDs, "disease_local_ids")
+	if err != nil {
+		return uuid.Nil, err
+	}
+	if err := MedicationDiseaseLinks.InsertWith(tx, id, diseases); err != nil {
+		return uuid.Nil, err
+	}
+	if m.ReminderPlanLocalID == nil || *m.ReminderPlanLocalID == "" {
+		return id, nil
+	}
+	planID, err := resolveImportedID(planIDs, *m.ReminderPlanLocalID, "reminder_plan_local_id")
+	if err != nil {
+		return uuid.Nil, err
+	}
+	if err := SetMedicationReminderPlanIDWith(tx, id, uuid.NullUUID{UUID: planID, Valid: true}); err != nil {
+		return uuid.Nil, err
+	}
+	return id, SetReminderPlanSourceWith(tx, planID, models.ReminderSourceMedication, uuid.NullUUID{UUID: id, Valid: true})
 }

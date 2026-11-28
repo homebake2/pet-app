@@ -1193,7 +1193,7 @@ func UpdateVaccinationHandler(w http.ResponseWriter, r *http.Request, id uuid.UU
 		administeredTimeProvided := req.AdministeredTime != nil
 		var administeredTimeUpdate *sql.NullString
 		if administeredTimeProvided {
-			effectiveAdministeredTime = database.VaccinationTimeOfDay(req.AdministeredTime)
+			effectiveAdministeredTime = database.TimeOfDayHHMM(req.AdministeredTime)
 			if effectiveAdministeredTime != locked.AdministeredTime {
 				administeredTimeUpdate = &effectiveAdministeredTime
 			}
@@ -1352,7 +1352,7 @@ func CompleteVaccinationHandler(w http.ResponseWriter, r *http.Request, id uuid.
 		return
 	}
 	performedDate, _ := parseDateOnly(req.PerformedDate)
-	performedTime := database.VaccinationTimeOfDay(req.PerformedTime)
+	performedTime := database.TimeOfDayHHMM(req.PerformedTime)
 	now := time.Now().UTC()
 
 	var factID uuid.UUID

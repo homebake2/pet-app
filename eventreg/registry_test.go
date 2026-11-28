@@ -28,6 +28,7 @@ func TestRegistryCoversOpenAPIEventTypes(t *testing.T) {
 		openapi.GetEventEnumWaterQuality,
 		openapi.GetEventEnumHeatCycle,
 		openapi.GetEventEnumVaccination,
+		openapi.GetEventEnumVetVisit,
 		openapi.GetEventEnumPurchase,
 	}
 
@@ -51,7 +52,7 @@ func TestRegistryCoversOpenAPIEventTypes(t *testing.T) {
 }
 
 func TestIsValidType(t *testing.T) {
-	valid := []string{"weight", "temperature", "feeding", "water", "activity", "sleep", "medication", "hygiene", "mood", "urine", "defecation", "vomit", "diarrhea", "other", "molting", "egg_laying", "water_quality", "heat_cycle", "vaccination", "purchase"}
+	valid := []string{"weight", "temperature", "feeding", "water", "activity", "sleep", "medication", "hygiene", "mood", "urine", "defecation", "vomit", "diarrhea", "other", "molting", "egg_laying", "water_quality", "heat_cycle", "vaccination", "vet_visit", "purchase"}
 	for _, v := range valid {
 		if !IsValidType(v) {
 			t.Errorf("ожидался валидный тип события %q", v)
@@ -66,16 +67,16 @@ func TestIsValidType(t *testing.T) {
 	}
 }
 
-// other и vaccination (value_kind=label) не агрегируются и не входят в
-// множество типов по умолчанию для GET /events/stats.
+// other, vaccination и vet_visit (value_kind=label) не агрегируются и не
+// входят в множество типов по умолчанию для GET /events/stats.
 func TestAggregatableTypesExcludesLabel(t *testing.T) {
 	for _, eventType := range AggregatableTypes() {
-		if eventType == "other" || eventType == "vaccination" {
+		if eventType == "other" || eventType == "vaccination" || eventType == "vet_visit" {
 			t.Fatalf("тип %s не должен входить в множество агрегируемых типов", eventType)
 		}
 	}
-	if len(AggregatableTypes()) != len(Types())-2 {
-		t.Fatalf("ожидалось %d агрегируемых типов, получено %d", len(Types())-2, len(AggregatableTypes()))
+	if len(AggregatableTypes()) != len(Types())-3 {
+		t.Fatalf("ожидалось %d агрегируемых типов, получено %d", len(Types())-3, len(AggregatableTypes()))
 	}
 }
 
@@ -282,7 +283,7 @@ func TestIsFieldValueApplicableToSpecies(t *testing.T) {
 // допускают несколько питомцев; пересечение применимости не бывает пустым,
 // потому что feeding/medication/hygiene/other применимы ко всем видам.
 func TestAllowsMultiplePets(t *testing.T) {
-	measurement := map[string]bool{"weight": true, "temperature": true, "water_quality": true, "vaccination": true}
+	measurement := map[string]bool{"weight": true, "temperature": true, "water_quality": true, "vaccination": true, "vet_visit": true}
 	for _, eventType := range Types() {
 		want := !measurement[eventType]
 		if got := AllowsMultiplePets(eventType); got != want {
@@ -296,6 +297,44 @@ func TestAllowsMultiplePets(t *testing.T) {
 		spec, _ := Spec(eventType)
 		if spec.ApplicableSpecies != nil {
 			t.Errorf("тип %q должен быть применим ко всем видам", eventType)
+		}
+	}
+}
+
+// vet_visit — системный тип флоу «Посещения ветеринара»: label, ровно один
+// питомец; факт несёт причину и клинику, напоминание — ещё дату и время
+// приёма.
+func TestVetVisitSpec(t *testing.T) {
+	spec, ok := Spec("vet_visit")
+	if !ok {
+		t.Fatal("тип vet_visit отсутствует в реестре")
+	}
+	if spec.ValueKind != KindLabel || spec.AllowsMultiplePets || !IsSystemType("vet_visit") {
+		t.Errorf("неожиданные признаки типа vet_visit: %+v", spec)
+	}
+
+	valid := []string{
+		`{"reason":"Осмотр"}`,
+		`{"reason":"Осмотр","clinic":""}`,
+		`{"reason":"Осмотр","clinic":"Айболит","visit_date":"2026-12-01","visit_time":"10:30"}`,
+	}
+	for _, value := range valid {
+		if msg := ValidateValue("vet_visit", []byte(value)); msg != "" {
+			t.Errorf("значение %s отклонено: %s", value, msg)
+		}
+	}
+
+	invalid := []string{
+		`{}`,
+		`{"reason":""}`,
+		`{"reason":"Осмотр","visit_date":"01.12.2026"}`,
+		`{"reason":"Осмотр","visit_time":"25:00"}`,
+		`{"reason":"Осмотр","visit_time":10}`,
+		`{"reason":"Осмотр","name":"x"}`,
+	}
+	for _, value := range invalid {
+		if msg := ValidateValue("vet_visit", []byte(value)); msg == "" {
+			t.Errorf("значение %s должно отклоняться", value)
 		}
 	}
 }

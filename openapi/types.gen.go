@@ -77,8 +77,9 @@ const (
 
 // Defines values for DiseaseStatusEnum.
 const (
-	Active DiseaseStatusEnum = "active"
-	Cured  DiseaseStatusEnum = "cured"
+	Active    DiseaseStatusEnum = "active"
+	Cured     DiseaseStatusEnum = "cured"
+	Remission DiseaseStatusEnum = "remission"
 )
 
 // Defines values for ErrorCodeEnum.
@@ -287,6 +288,7 @@ const (
 	GetEventEnumTemperature  GetEventEnum = "temperature"
 	GetEventEnumUrine        GetEventEnum = "urine"
 	GetEventEnumVaccination  GetEventEnum = "vaccination"
+	GetEventEnumVetVisit     GetEventEnum = "vet_visit"
 	GetEventEnumVomit        GetEventEnum = "vomit"
 	GetEventEnumWater        GetEventEnum = "water"
 	GetEventEnumWaterQuality GetEventEnum = "water_quality"
@@ -309,7 +311,6 @@ const (
 
 // Defines values for MedicationFrequencyTypeEnum.
 const (
-	MedicationFrequencyTypeEnumAsNeeded     MedicationFrequencyTypeEnum = "as_needed"
 	MedicationFrequencyTypeEnumDaily        MedicationFrequencyTypeEnum = "daily"
 	MedicationFrequencyTypeEnumEveryNDays   MedicationFrequencyTypeEnum = "every_n_days"
 	MedicationFrequencyTypeEnumSpecificDays MedicationFrequencyTypeEnum = "specific_days"
@@ -335,15 +336,6 @@ const (
 	Revoked        PetAccessLostReasonEnum = "revoked"
 )
 
-// Defines values for PetBodyConditionEnum.
-const (
-	Normal      PetBodyConditionEnum = "normal"
-	Obese       PetBodyConditionEnum = "obese"
-	Overweight  PetBodyConditionEnum = "overweight"
-	Thin        PetBodyConditionEnum = "thin"
-	Underweight PetBodyConditionEnum = "underweight"
-)
-
 // Defines values for PetCodeTypeEnum.
 const (
 	Access   PetCodeTypeEnum = "access"
@@ -366,10 +358,11 @@ const (
 
 // Defines values for ReminderSourceEnum.
 const (
-	Manual           ReminderSourceEnum = "manual"
-	Medication       ReminderSourceEnum = "medication"
-	Vaccination      ReminderSourceEnum = "vaccination"
-	VaccinationExtra ReminderSourceEnum = "vaccination_extra"
+	ReminderSourceEnumManual           ReminderSourceEnum = "manual"
+	ReminderSourceEnumMedication       ReminderSourceEnum = "medication"
+	ReminderSourceEnumVaccination      ReminderSourceEnum = "vaccination"
+	ReminderSourceEnumVaccinationExtra ReminderSourceEnum = "vaccination_extra"
+	ReminderSourceEnumVetVisit         ReminderSourceEnum = "vet_visit"
 )
 
 // Defines values for VaccinationReminderRepeatEnum.
@@ -378,6 +371,15 @@ const (
 	Every2Days VaccinationReminderRepeatEnum = "every_2_days"
 	Every3Days VaccinationReminderRepeatEnum = "every_3_days"
 	None       VaccinationReminderRepeatEnum = "none"
+)
+
+// Defines values for VetpassportRecordTypeEnum.
+const (
+	VetpassportRecordTypeEnumAllergy     VetpassportRecordTypeEnum = "allergy"
+	VetpassportRecordTypeEnumDisease     VetpassportRecordTypeEnum = "disease"
+	VetpassportRecordTypeEnumMedication  VetpassportRecordTypeEnum = "medication"
+	VetpassportRecordTypeEnumVaccination VetpassportRecordTypeEnum = "vaccination"
+	VetpassportRecordTypeEnumVetVisit    VetpassportRecordTypeEnum = "vet_visit"
 )
 
 // Defines values for LanguageCode.
@@ -436,10 +438,10 @@ type ActivitiesDayItem struct {
 	// PlanId Id настроек напоминания; присутствует только при item_type=reminder.
 	PlanId *openapi_types.UUID `json:"plan_id,omitempty"`
 
-	// PlanSource Источник настроек: manual — создано пользователем; medication — набор напоминаний лекарства; vaccination — напоминание на дату и время следующей вакцинации; vaccination_extra — дополнительное напоминание вакцинации.
+	// PlanSource Источник настроек: manual — создано пользователем; medication — набор напоминаний лекарства; vaccination — напоминание на дату и время следующей вакцинации; vaccination_extra — дополнительное напоминание вакцинации. vet_visit — напоминание запланированного визита к ветеринару.
 	PlanSource *ReminderSourceEnum `json:"plan_source,omitempty"`
 
-	// PlanSourceTitle Название лекарства либо вакцинации; null при plan_source=manual. Присутствует только при item_type=reminder.
+	// PlanSourceTitle Название лекарства или вакцинации либо причина визита; null при plan_source=manual. Присутствует только при item_type=reminder.
 	PlanSourceTitle *string `json:"plan_source_title"`
 
 	// PlanUnclosedCount Сколько незавершённых напоминаний у настроек, включая это; по нему клиент выбирает «это / все» без запроса GET /reminders/{id}. Присутствует только при item_type=reminder.
@@ -469,6 +471,7 @@ type ActivitiesDayItem struct {
 	// * heat_cycle — phase (EventHeatCyclePhaseEnum)
 	// * purchase — category (EventPurchaseCategoryEnum), price (0–10000000, валюта не хранится)
 	// * vaccination — name (1–100, название вакцины), vaccination_at (date-time, опционально). Системный тип: создаётся только флоу «Вакцинации»; POST /events и POST /reminder-plans с этим типом отклоняются (400), type и value у такой записи через PATCH не меняются (400).
+	// * vet_visit — reason (1–200), clinic (до 200, опционально), visit_date и visit_time (опционально, только у напоминаний визита). Системный тип: создаётся только флоу «Посещения ветеринара»; POST /events и POST /reminder-plans его отклоняют (400), type и value через PATCH не меняются (400).
 	//
 	// Поле status используется несколькими типами с разными допустимыми значениями (EventUrineStatusEnum, EventDefecationStatusEnum, EventDiarrheaStatusEnum, EventVomitStatusEnum, EventMoltingStatusEnum, EventEggLayingStatusEnum в зависимости от type) — конкретный enum для присланного type проверяется сервером, а не схемой.
 	Value EventValue `json:"value"`
@@ -586,6 +589,12 @@ type CompleteVaccinationResponse struct {
 	FactEventId openapi_types.UUID `json:"fact_event_id"`
 }
 
+// CompleteVetVisitResponse defines model for CompleteVetVisitResponse.
+type CompleteVetVisitResponse struct {
+	// EventId Созданный факт визита.
+	EventId openapi_types.UUID `json:"event_id"`
+}
+
 // ConsentAcceptance defines model for ConsentAcceptance.
 type ConsentAcceptance struct {
 	// DocType Документ, принятие которого запрашивается: условия использования или согласие на обработку персональных данных.
@@ -679,7 +688,15 @@ type DetachReminderResponse struct {
 	Plan  *ReminderPlanResponse      `json:"plan,omitempty"`
 }
 
-// DiseaseStatusEnum defines model for DiseaseStatusEnum.
+// DiseaseStateChange defines model for DiseaseStateChange.
+type DiseaseStateChange struct {
+	Date openapi_types.Date `json:"date"`
+
+	// Status remission — только у хронической болезни.
+	Status DiseaseStatusEnum `json:"status"`
+}
+
+// DiseaseStatusEnum remission — только у хронической болезни.
 type DiseaseStatusEnum string
 
 // ErrorCodeEnum Код ошибки для маппинга на фронте
@@ -827,6 +844,7 @@ type EventUrineStatusEnum string
 // * heat_cycle — phase (EventHeatCyclePhaseEnum)
 // * purchase — category (EventPurchaseCategoryEnum), price (0–10000000, валюта не хранится)
 // * vaccination — name (1–100, название вакцины), vaccination_at (date-time, опционально). Системный тип: создаётся только флоу «Вакцинации»; POST /events и POST /reminder-plans с этим типом отклоняются (400), type и value у такой записи через PATCH не меняются (400).
+// * vet_visit — reason (1–200), clinic (до 200, опционально), visit_date и visit_time (опционально, только у напоминаний визита). Системный тип: создаётся только флоу «Посещения ветеринара»; POST /events и POST /reminder-plans его отклоняют (400), type и value через PATCH не меняются (400).
 //
 // Поле status используется несколькими типами с разными допустимыми значениями (EventUrineStatusEnum, EventDefecationStatusEnum, EventDiarrheaStatusEnum, EventVomitStatusEnum, EventMoltingStatusEnum, EventEggLayingStatusEnum в зависимости от type) — конкретный enum для присланного type проверяется сервером, а не схемой.
 type EventValue struct {
@@ -841,6 +859,9 @@ type EventValue struct {
 
 	// ChangedVolumeMl Объём подменённой воды в мл (type=water_quality, опционально).
 	ChangedVolumeMl *float32 `json:"changed_volume_ml,omitempty"`
+
+	// Clinic Клиника или врач (type=vet_visit).
+	Clinic *string `json:"clinic,omitempty"`
 
 	// Count Количество штук, например яиц в кладке (type=egg_laying).
 	Count *int `json:"count,omitempty"`
@@ -881,6 +902,9 @@ type EventValue struct {
 	// Procedure Процедура гигиены (value.procedure при type=hygiene). Не каждое значение допустимо для каждого вида питомца (pet.species) — например, brushing неприменим к рыбе. Сервер независимо от клиента проверяет допустимость значения для вида питомца, привязанного к событию, и отклоняет запрос с 400 при несоответствии.
 	Procedure *EventHygieneProcedureEnum `json:"procedure,omitempty"`
 
+	// Reason Причина визита (type=vet_visit). Клиентом не задаётся вне импорта.
+	Reason *string `json:"reason,omitempty"`
+
 	// State Состояние питомца (value.state при type=mood).
 	State *EventMoodStateEnum `json:"state,omitempty"`
 
@@ -895,10 +919,22 @@ type EventValue struct {
 
 	// VaccinationDate Дата следующей вакцинации (type=vaccination, опционально): задана у дополнительных напоминаний вакцинации, поддерживается сервером при изменении next_date; у фактов и напоминания на следующую вакцинацию отсутствует. Клиентом не задаётся.
 	VaccinationDate *openapi_types.Date `json:"vaccination_date,omitempty"`
+
+	// VisitDate Дата приёма (напоминания визита).
+	VisitDate *openapi_types.Date `json:"visit_date,omitempty"`
+
+	// VisitTime HH:MM, время приёма (напоминания визита).
+	VisitTime *string `json:"visit_time,omitempty"`
 }
 
 // EventVomitStatusEnum Характер рвоты (value.status при type=vomit). once — однократная; repeated — повторная; bloody — с кровью; foam — с пеной; food_residue — с остатками пищи.
 type EventVomitStatusEnum string
+
+// FinishMedicationRequest defines model for FinishMedicationRequest.
+type FinishMedicationRequest struct {
+	// Date Дата окончания приёма: не позже сегодняшней в поясе tz и не раньше start_date.
+	Date openapi_types.Date `json:"date"`
+}
 
 // GetActivitiesCalendarResponse defines model for GetActivitiesCalendarResponse.
 type GetActivitiesCalendarResponse struct {
@@ -1000,12 +1036,21 @@ type GetDiseaseDetailResponse struct {
 	Files         []EventFile        `json:"files"`
 
 	// FilesCount Количество прикреплённых файлов заболевания (0, если файлов нет).
-	FilesCount int                `json:"files_count"`
-	Id         openapi_types.UUID `json:"id"`
-	Name       string             `json:"name"`
-	Note       *string            `json:"note"`
-	PetId      openapi_types.UUID `json:"pet_id"`
-	Status     DiseaseStatusEnum  `json:"status"`
+	FilesCount int `json:"files_count"`
+
+	// History История изменений состояния по возрастанию даты.
+	History   []DiseaseStateChange `json:"history"`
+	Id        openapi_types.UUID   `json:"id"`
+	IsChronic bool                 `json:"is_chronic"`
+	Name      string               `json:"name"`
+	Note      *string              `json:"note"`
+	PetId     openapi_types.UUID   `json:"pet_id"`
+
+	// ResolvedDate Дата выздоровления; только при status=cured.
+	ResolvedDate *openapi_types.Date `json:"resolved_date"`
+
+	// Status remission — только у хронической болезни.
+	Status DiseaseStatusEnum `json:"status"`
 }
 
 // GetDiseaseIdResponseRequest defines model for GetDiseaseIdResponseRequest.
@@ -1016,9 +1061,18 @@ type GetDiseaseIdResponseRequest struct {
 // GetDiseaseRequest defines model for GetDiseaseRequest.
 type GetDiseaseRequest struct {
 	DiagnosedDate openapi_types.Date `json:"diagnosed_date"`
+	IsChronic     *bool              `json:"is_chronic,omitempty"`
 	Name          string             `json:"name"`
 	Note          *string            `json:"note"`
-	Status        DiseaseStatusEnum  `json:"status"`
+
+	// ResolvedDate Только при status=cured, не раньше diagnosed_date.
+	ResolvedDate *openapi_types.Date `json:"resolved_date"`
+
+	// Status remission — только у хронической болезни.
+	Status DiseaseStatusEnum `json:"status"`
+
+	// StatusDate Дата первой записи истории; по умолчанию diagnosed_date.
+	StatusDate *openapi_types.Date `json:"status_date"`
 }
 
 // GetDiseaseResponse defines model for GetDiseaseResponse.
@@ -1028,12 +1082,21 @@ type GetDiseaseResponse struct {
 	DiagnosedDate openapi_types.Date `json:"diagnosed_date"`
 
 	// FilesCount Количество прикреплённых файлов заболевания (0, если файлов нет).
-	FilesCount int                `json:"files_count"`
-	Id         openapi_types.UUID `json:"id"`
-	Name       string             `json:"name"`
-	Note       *string            `json:"note"`
-	PetId      openapi_types.UUID `json:"pet_id"`
-	Status     DiseaseStatusEnum  `json:"status"`
+	FilesCount int `json:"files_count"`
+
+	// History История изменений состояния по возрастанию даты.
+	History   []DiseaseStateChange `json:"history"`
+	Id        openapi_types.UUID   `json:"id"`
+	IsChronic bool                 `json:"is_chronic"`
+	Name      string               `json:"name"`
+	Note      *string              `json:"note"`
+	PetId     openapi_types.UUID   `json:"pet_id"`
+
+	// ResolvedDate Дата выздоровления; только при status=cured.
+	ResolvedDate *openapi_types.Date `json:"resolved_date"`
+
+	// Status remission — только у хронической болезни.
+	Status DiseaseStatusEnum `json:"status"`
 }
 
 // GetErrorResponse defines model for GetErrorResponse.
@@ -1060,7 +1123,10 @@ type GetEventIdResponseRequest struct {
 	// Files Прикреплённые файлы события (фото и документы), в порядке position.
 	Files []EventFile        `json:"files"`
 	Id    openapi_types.UUID `json:"id"`
-	Notes *string            `json:"notes,omitempty"`
+
+	// MedicationId Лекарство, с которым связано событие (факт приёма или покупка); остаётся после удаления лекарства.
+	MedicationId *openapi_types.UUID `json:"medication_id"`
+	Notes        *string             `json:"notes,omitempty"`
 
 	// Pets Видимые (не мягко удалённые) питомцы записи, от 1 до 10; запись одна на всех питомцев (см. «Общие требования: Несколько питомцев в событии и напоминании»).
 	Pets []EventPetRef `json:"pets"`
@@ -1089,6 +1155,7 @@ type GetEventIdResponseRequest struct {
 	// * heat_cycle — phase (EventHeatCyclePhaseEnum)
 	// * purchase — category (EventPurchaseCategoryEnum), price (0–10000000, валюта не хранится)
 	// * vaccination — name (1–100, название вакцины), vaccination_at (date-time, опционально). Системный тип: создаётся только флоу «Вакцинации»; POST /events и POST /reminder-plans с этим типом отклоняются (400), type и value у такой записи через PATCH не меняются (400).
+	// * vet_visit — reason (1–200), clinic (до 200, опционально), visit_date и visit_time (опционально, только у напоминаний визита). Системный тип: создаётся только флоу «Посещения ветеринара»; POST /events и POST /reminder-plans его отклоняют (400), type и value через PATCH не меняются (400).
 	//
 	// Поле status используется несколькими типами с разными допустимыми значениями (EventUrineStatusEnum, EventDefecationStatusEnum, EventDiarrheaStatusEnum, EventVomitStatusEnum, EventMoltingStatusEnum, EventEggLayingStatusEnum в зависимости от type) — конкретный enum для присланного type проверяется сервером, а не схемой.
 	Value EventValue `json:"value"`
@@ -1097,8 +1164,11 @@ type GetEventIdResponseRequest struct {
 // GetEventRequest defines model for GetEventRequest.
 type GetEventRequest struct {
 	// Date Момент события (факта). Не позднее текущего момента UTC плюс допуск 5 минут — иначе 400 (см. «Добавление события — Backend»). Запланированные события создаются через POST /reminder-plans.
-	Date  time.Time `json:"date"`
-	Notes *string   `json:"notes,omitempty"`
+	Date time.Time `json:"date"`
+
+	// MedicationId Лекарство, с которым связано событие: только type=medication (факт приёма; pet_ids — ровно питомец лекарства) и type=purchase с value.category=medicines (pet_ids включают питомца лекарства). Лекарство должно существовать и не быть удалено, иначе 400.
+	MedicationId *openapi_types.UUID `json:"medication_id"`
+	Notes        *string             `json:"notes,omitempty"`
 
 	// PetIds Питомцы записи: от 1 до 10 различных uuid, все принадлежат пользователю и не мягко удалены. Измерительные типы (weight, temperature, water_quality) допускают ровно одного питомца.
 	PetIds []openapi_types.UUID `json:"pet_ids"`
@@ -1127,6 +1197,7 @@ type GetEventRequest struct {
 	// * heat_cycle — phase (EventHeatCyclePhaseEnum)
 	// * purchase — category (EventPurchaseCategoryEnum), price (0–10000000, валюта не хранится)
 	// * vaccination — name (1–100, название вакцины), vaccination_at (date-time, опционально). Системный тип: создаётся только флоу «Вакцинации»; POST /events и POST /reminder-plans с этим типом отклоняются (400), type и value у такой записи через PATCH не меняются (400).
+	// * vet_visit — reason (1–200), clinic (до 200, опционально), visit_date и visit_time (опционально, только у напоминаний визита). Системный тип: создаётся только флоу «Посещения ветеринара»; POST /events и POST /reminder-plans его отклоняют (400), type и value через PATCH не меняются (400).
 	//
 	// Поле status используется несколькими типами с разными допустимыми значениями (EventUrineStatusEnum, EventDefecationStatusEnum, EventDiarrheaStatusEnum, EventVomitStatusEnum, EventMoltingStatusEnum, EventEggLayingStatusEnum в зависимости от type) — конкретный enum для присланного type проверяется сервером, а не схемой.
 	Value EventValue `json:"value"`
@@ -1144,7 +1215,10 @@ type GetEventResponse struct {
 	// HasTime false — событие без времени: date содержит календарную дату как YYYY-MM-DDT00:00:00Z, время не показывается, календарный день не зависит от часового пояса.
 	HasTime *bool              `json:"has_time,omitempty"`
 	Id      openapi_types.UUID `json:"id"`
-	Notes   *string            `json:"notes,omitempty"`
+
+	// MedicationId Лекарство, с которым связано событие: только type=medication (факт приёма; pet_ids — ровно питомец лекарства) и type=purchase с value.category=medicines (pet_ids включают питомца лекарства). Остаётся после удаления лекарства.
+	MedicationId *openapi_types.UUID `json:"medication_id"`
+	Notes        *string             `json:"notes,omitempty"`
 
 	// Pets Видимые (не мягко удалённые) питомцы записи, от 1 до 10; запись одна на всех питомцев (см. «Общие требования: Несколько питомцев в событии и напоминании»).
 	Pets []EventPetRef `json:"pets"`
@@ -1173,6 +1247,7 @@ type GetEventResponse struct {
 	// * heat_cycle — phase (EventHeatCyclePhaseEnum)
 	// * purchase — category (EventPurchaseCategoryEnum), price (0–10000000, валюта не хранится)
 	// * vaccination — name (1–100, название вакцины), vaccination_at (date-time, опционально). Системный тип: создаётся только флоу «Вакцинации»; POST /events и POST /reminder-plans с этим типом отклоняются (400), type и value у такой записи через PATCH не меняются (400).
+	// * vet_visit — reason (1–200), clinic (до 200, опционально), visit_date и visit_time (опционально, только у напоминаний визита). Системный тип: создаётся только флоу «Посещения ветеринара»; POST /events и POST /reminder-plans его отклоняют (400), type и value через PATCH не меняются (400).
 	//
 	// Поле status используется несколькими типами с разными допустимыми значениями (EventUrineStatusEnum, EventDefecationStatusEnum, EventDiarrheaStatusEnum, EventVomitStatusEnum, EventMoltingStatusEnum, EventEggLayingStatusEnum в зависимости от type) — конкретный enum для присланного type проверяется сервером, а не схемой.
 	Value EventValue `json:"value"`
@@ -1235,43 +1310,54 @@ type GetMasterProfileResponse struct {
 
 // GetMedicationDetailResponse defines model for GetMedicationDetailResponse.
 type GetMedicationDetailResponse struct {
+	// AsNeeded Приём по необходимости, без расписания.
+	AsNeeded bool `json:"as_needed"`
+
 	// Author Автор записи; null, если питомцем пользуется один человек.
 	Author *EventAuthor `json:"author"`
 
-	// Dosage Базовая дозировка в свободной форме, например «1 таблетка» или «5 мл»; используется по умолчанию для времён приёма без собственного dose_note.
+	// CreatedAt Момент создания записи; по нему лекарство «по необходимости» датируется в «Истории».
+	CreatedAt time.Time `json:"created_at"`
+
+	// DiseaseIds Связанные неудалённые болезни.
+	DiseaseIds []openapi_types.UUID `json:"disease_ids"`
+
+	// Dosage Базовая дозировка в свободной форме; используется по умолчанию для времён приёма без собственного dose_note.
 	Dosage string `json:"dosage"`
 
-	// EndDate Дата окончания курса; null = без даты окончания (бессрочно). Всегда null при frequency_type=as_needed.
-	EndDate *openapi_types.Date `json:"end_date"`
-	Files   []EventFile         `json:"files"`
+	// EndDate Последний день курса; null — без даты окончания или as_needed.
+	EndDate    *openapi_types.Date `json:"end_date"`
+	Files      []EventFile         `json:"files"`
+	FilesCount int                 `json:"files_count"`
 
-	// FilesCount Количество прикреплённых файлов курса лечения (0, если файлов нет).
-	FilesCount int `json:"files_count"`
+	// FinishedOn Дата, которой пользователь завершил приём досрочно или вручную.
+	FinishedOn *openapi_types.Date `json:"finished_on"`
+	Id         openapi_types.UUID  `json:"id"`
 
-	// FrequencyType Вид частоты приёма лекарства (по образцу раздела «Лекарства» Apple Health).
-	FrequencyType MedicationFrequencyTypeEnum `json:"frequency_type"`
-	Id            openapi_types.UUID          `json:"id"`
+	// IsCompleted Курс завершён: задан finished_on либо end_date раньше текущей даты в поясе tz.
+	IsCompleted bool `json:"is_completed"`
 
-	// IntervalDays Интервал в днях, только при frequency_type=every_n_days, иначе null.
-	IntervalDays *int   `json:"interval_days"`
-	Name         string `json:"name"`
+	// LastIntakeAt Момент последнего неудалённого факта приёма.
+	LastIntakeAt *time.Time `json:"last_intake_at"`
+	Name         string     `json:"name"`
 
-	// NextDose Минимальный момент (дата+время) расписания курса, который >= текущего момента, вычисленный по текущим frequency_type/weekdays/interval_days/times/start_date/end_date независимо от того, создан ли набор напоминаний (reminder_plan_id). null при frequency_type=as_needed или если весь рассчитанный график уже в прошлом. Даты и times расписания трактуются как местное время часового пояса из обязательного query-параметра tz.
+	// NextDose Ближайший момент расписания (с учётом этапов) не раньше текущего в поясе tz, независимо от наличия набора. null — as_needed, завершённый курс, нет будущих моментов.
 	NextDose *time.Time         `json:"next_dose"`
 	Note     *string            `json:"note"`
 	PetId    openapi_types.UUID `json:"pet_id"`
 
-	// ReminderPlanId id настроек напоминания набора приёмов; null, если набора нет или его настроек уже нет (все напоминания закрыты либо набор удалён). Признак «есть набор напоминаний» — reminder_plan_id не null.
+	// ReminderPlanId Настройки набора напоминаний; null, если набора нет.
 	ReminderPlanId *openapi_types.UUID `json:"reminder_plan_id"`
+	Reminders      MedicationReminders `json:"reminders"`
 
-	// StartDate Обязателен при frequency_type!=as_needed, иначе null.
+	// Stages Этапы расписания; null только при as_needed.
+	Stages *[]MedicationStage `json:"stages"`
+
+	// StartDate null только при as_needed.
 	StartDate *openapi_types.Date `json:"start_date"`
 
-	// Times Времена приёма в день, только при frequency_type!=as_needed, иначе null.
-	Times *[]MedicationTimeSlot `json:"times"`
-
-	// Weekdays Дни недели приёма (пн=1..вс=7), только при frequency_type=specific_days, иначе null.
-	Weekdays *[]int `json:"weekdays"`
+	// VetVisitId Визит, на котором назначено; null, если связи нет или визит удалён.
+	VetVisitId *openapi_types.UUID `json:"vet_visit_id"`
 }
 
 // GetMedicationIdResponseRequest defines model for GetMedicationIdResponseRequest.
@@ -1281,68 +1367,84 @@ type GetMedicationIdResponseRequest struct {
 
 // GetMedicationRequest defines model for GetMedicationRequest.
 type GetMedicationRequest struct {
-	// AddReminders Создать набор напоминаний сразу при создании курса. Недопустимо при frequency_type=as_needed.
-	AddReminders *bool               `json:"add_reminders,omitempty"`
-	Dosage       string              `json:"dosage"`
-	EndDate      *openapi_types.Date `json:"end_date"`
+	// AddReminders Создать набор напоминаний сразу; недопустимо при as_needed.
+	AddReminders *bool `json:"add_reminders,omitempty"`
+	AsNeeded     bool  `json:"as_needed"`
 
-	// FrequencyType Вид частоты приёма лекарства (по образцу раздела «Лекарства» Apple Health).
-	FrequencyType MedicationFrequencyTypeEnum `json:"frequency_type"`
-	IntervalDays  *int                        `json:"interval_days"`
-	Name          string                      `json:"name"`
-	Note          *string                     `json:"note"`
-	StartDate     *openapi_types.Date         `json:"start_date"`
-	Times         *[]MedicationTimeSlot       `json:"times"`
-	Weekdays      *[]int                      `json:"weekdays"`
+	// DiseaseIds Болезни того же питомца.
+	DiseaseIds *[]openapi_types.UUID `json:"disease_ids,omitempty"`
+	Dosage     string                `json:"dosage"`
+
+	// EndDate Не раньше первого дня последнего этапа.
+	EndDate *openapi_types.Date `json:"end_date"`
+	Name    string              `json:"name"`
+	Note    *string             `json:"note"`
+
+	// Stages Обязательны при as_needed=false, при as_needed=true не передаются.
+	Stages *[]MedicationStage `json:"stages"`
+
+	// StartDate Обязателен при as_needed=false, при as_needed=true не передаётся.
+	StartDate *openapi_types.Date `json:"start_date"`
+
+	// VetVisitId Визит того же питомца, на котором назначено.
+	VetVisitId *openapi_types.UUID `json:"vet_visit_id"`
 }
 
 // GetMedicationResponse defines model for GetMedicationResponse.
 type GetMedicationResponse struct {
+	// AsNeeded Приём по необходимости, без расписания.
+	AsNeeded bool `json:"as_needed"`
+
 	// Author Автор записи; null, если питомцем пользуется один человек.
 	Author *EventAuthor `json:"author"`
 
-	// Dosage Базовая дозировка в свободной форме, например «1 таблетка» или «5 мл»; используется по умолчанию для времён приёма без собственного dose_note.
+	// CreatedAt Момент создания записи; по нему лекарство «по необходимости» датируется в «Истории».
+	CreatedAt time.Time `json:"created_at"`
+
+	// DiseaseIds Связанные неудалённые болезни.
+	DiseaseIds []openapi_types.UUID `json:"disease_ids"`
+
+	// Dosage Базовая дозировка в свободной форме; используется по умолчанию для времён приёма без собственного dose_note.
 	Dosage string `json:"dosage"`
 
-	// EndDate Дата окончания курса; null = без даты окончания (бессрочно). Всегда null при frequency_type=as_needed.
-	EndDate *openapi_types.Date `json:"end_date"`
+	// EndDate Последний день курса; null — без даты окончания или as_needed.
+	EndDate    *openapi_types.Date `json:"end_date"`
+	FilesCount int                 `json:"files_count"`
 
-	// FilesCount Количество прикреплённых файлов курса лечения (0, если файлов нет).
-	FilesCount int `json:"files_count"`
+	// FinishedOn Дата, которой пользователь завершил приём досрочно или вручную.
+	FinishedOn *openapi_types.Date `json:"finished_on"`
+	Id         openapi_types.UUID  `json:"id"`
 
-	// FrequencyType Вид частоты приёма лекарства (по образцу раздела «Лекарства» Apple Health).
-	FrequencyType MedicationFrequencyTypeEnum `json:"frequency_type"`
-	Id            openapi_types.UUID          `json:"id"`
+	// IsCompleted Курс завершён: задан finished_on либо end_date раньше текущей даты в поясе tz.
+	IsCompleted bool `json:"is_completed"`
 
-	// IntervalDays Интервал в днях, только при frequency_type=every_n_days, иначе null.
-	IntervalDays *int   `json:"interval_days"`
-	Name         string `json:"name"`
+	// LastIntakeAt Момент последнего неудалённого факта приёма.
+	LastIntakeAt *time.Time `json:"last_intake_at"`
+	Name         string     `json:"name"`
 
-	// NextDose Минимальный момент (дата+время) расписания курса, который >= текущего момента, вычисленный по текущим frequency_type/weekdays/interval_days/times/start_date/end_date независимо от того, создан ли набор напоминаний (reminder_plan_id). null при frequency_type=as_needed или если весь рассчитанный график уже в прошлом. Даты и times расписания трактуются как местное время часового пояса из обязательного query-параметра tz.
+	// NextDose Ближайший момент расписания (с учётом этапов) не раньше текущего в поясе tz, независимо от наличия набора. null — as_needed, завершённый курс, нет будущих моментов.
 	NextDose *time.Time         `json:"next_dose"`
 	Note     *string            `json:"note"`
 	PetId    openapi_types.UUID `json:"pet_id"`
 
-	// ReminderPlanId id настроек напоминания набора приёмов; null, если набора нет или его настроек уже нет (все напоминания закрыты либо набор удалён). Признак «есть набор напоминаний» — reminder_plan_id не null.
+	// ReminderPlanId Настройки набора напоминаний; null, если набора нет.
 	ReminderPlanId *openapi_types.UUID `json:"reminder_plan_id"`
+	Reminders      MedicationReminders `json:"reminders"`
 
-	// StartDate Обязателен при frequency_type!=as_needed, иначе null.
+	// Stages Этапы расписания; null только при as_needed.
+	Stages *[]MedicationStage `json:"stages"`
+
+	// StartDate null только при as_needed.
 	StartDate *openapi_types.Date `json:"start_date"`
 
-	// Times Времена приёма в день, только при frequency_type!=as_needed, иначе null.
-	Times *[]MedicationTimeSlot `json:"times"`
-
-	// Weekdays Дни недели приёма (пн=1..вс=7), только при frequency_type=specific_days, иначе null.
-	Weekdays *[]int `json:"weekdays"`
+	// VetVisitId Визит, на котором назначено; null, если связи нет или визит удалён.
+	VetVisitId *openapi_types.UUID `json:"vet_visit_id"`
 }
 
 // GetPetProfileRequest defines model for GetPetProfileRequest.
 type GetPetProfileRequest struct {
 	BirthDate *openapi_types.Date `json:"birth_date,omitempty"`
-
-	// BodyCondition Кондиция тела питомца (body condition score), вычисляется/задаётся вручную, хранится как поле питомца.
-	BodyCondition *PetBodyConditionEnum `json:"body_condition,omitempty"`
-	Breed         *string               `json:"breed,omitempty"`
+	Breed     *string             `json:"breed,omitempty"`
 
 	// BreedCustom Собственное название породы. Допустимо только при breed = other.
 	BreedCustom *string `json:"breed_custom,omitempty"`
@@ -1387,10 +1489,7 @@ type GetPetProfileResponse struct {
 	// Access Роль текущего пользователя по отношению к питомцу: owner — владелец, full — полный доступ, view — только просмотр.
 	Access    PetAccessEnum       `json:"access"`
 	BirthDate *openapi_types.Date `json:"birth_date,omitempty"`
-
-	// BodyCondition Кондиция тела питомца (body condition score), вычисляется/задаётся вручную, хранится как поле питомца.
-	BodyCondition *PetBodyConditionEnum `json:"body_condition,omitempty"`
-	Breed         *string               `json:"breed,omitempty"`
+	Breed     *string             `json:"breed,omitempty"`
 
 	// BreedCustom Собственное название породы; задано только при breed = other.
 	BreedCustom *string `json:"breed_custom,omitempty"`
@@ -1506,6 +1605,9 @@ type GetShortInfoPetResponse struct {
 	// PhotoUrl Presigned GET URL на текущую фотографию питомца, временная ссылка с TTL; null если фотографии нет
 	PhotoUrl *string `json:"photo_url"`
 	Species  string  `json:"species"`
+
+	// Task Дело питомца для списка: последнее наступившее незавершённое напоминание, а если таких нет — ближайшее в пределах 7 дней. Поле отсутствует, когда дел нет.
+	Task *PetListTask `json:"task,omitempty"`
 }
 
 // GetUpcomingRemindersResponse defines model for GetUpcomingRemindersResponse.
@@ -1691,15 +1793,36 @@ type GetVetVisitDetailResponse struct {
 	// Author Автор записи; null, если питомцем пользуется один человек.
 	Author *EventAuthor `json:"author"`
 	Clinic *string      `json:"clinic"`
-	Files  []EventFile  `json:"files"`
+
+	// CompletedAt Визит состоялся.
+	CompletedAt *time.Time `json:"completed_at"`
+
+	// Cost Стоимость; валюта не хранится.
+	Cost *float32 `json:"cost"`
+
+	// DiseaseIds Связанные неудалённые болезни.
+	DiseaseIds []openapi_types.UUID `json:"disease_ids"`
+
+	// EventId Факт визита в календаре; null, если факта нет или он удалён.
+	EventId *openapi_types.UUID `json:"event_id"`
+	Files   []EventFile         `json:"files"`
 
 	// FilesCount Количество прикреплённых файлов визита (0, если файлов нет).
 	FilesCount int                `json:"files_count"`
 	Id         openapi_types.UUID `json:"id"`
 	Note       *string            `json:"note"`
 	PetId      openapi_types.UUID `json:"pet_id"`
-	Reason     string             `json:"reason"`
-	VisitDate  openapi_types.Date `json:"visit_date"`
+
+	// PreviousVisitId Визит, повторным к которому является этот.
+	PreviousVisitId *openapi_types.UUID `json:"previous_visit_id"`
+	Reason          string              `json:"reason"`
+
+	// Reminders Незавершённые напоминания визита.
+	Reminders []VetVisitReminder `json:"reminders"`
+	VisitDate openapi_types.Date `json:"visit_date"`
+
+	// VisitTime HH:MM, местное время приёма.
+	VisitTime *string `json:"visit_time"`
 }
 
 // GetVetVisitIdResponseRequest defines model for GetVetVisitIdResponseRequest.
@@ -1709,10 +1832,28 @@ type GetVetVisitIdResponseRequest struct {
 
 // GetVetVisitRequest defines model for GetVetVisitRequest.
 type GetVetVisitRequest struct {
-	Clinic    *string            `json:"clinic"`
-	Note      *string            `json:"note"`
-	Reason    string             `json:"reason"`
-	VisitDate openapi_types.Date `json:"visit_date"`
+	Clinic *string `json:"clinic"`
+
+	// Cost Стоимость; валюта не хранится.
+	Cost *float32 `json:"cost"`
+
+	// DiseaseIds Болезни того же питомца.
+	DiseaseIds *[]openapi_types.UUID `json:"disease_ids,omitempty"`
+
+	// FollowUp Повторный приём: отдельный визит с previous_visit_id и теми же причиной, клиникой и болезнями. Его момент позже момента исходного визита.
+	FollowUp *VetVisitFollowUp `json:"follow_up,omitempty"`
+
+	// NewDisease Болезнь, создаваемая вместе с визитом (status=active, diagnosed_date=visit_date); для визита с датой в будущем — 400.
+	NewDisease *VetVisitNewDisease `json:"new_disease,omitempty"`
+	Note       *string             `json:"note"`
+	Reason     string              `json:"reason"`
+
+	// Reminders Напоминания запланированного визита.
+	Reminders *[]VetVisitReminderInput `json:"reminders"`
+	VisitDate openapi_types.Date       `json:"visit_date"`
+
+	// VisitTime HH:MM[:SS]
+	VisitTime *string `json:"visit_time"`
 }
 
 // GetVetVisitResponse defines model for GetVetVisitResponse.
@@ -1721,13 +1862,39 @@ type GetVetVisitResponse struct {
 	Author *EventAuthor `json:"author"`
 	Clinic *string      `json:"clinic"`
 
+	// CompletedAt Визит состоялся.
+	CompletedAt *time.Time `json:"completed_at"`
+
+	// Cost Стоимость; валюта не хранится.
+	Cost *float32 `json:"cost"`
+
+	// DiseaseIds Связанные неудалённые болезни.
+	DiseaseIds []openapi_types.UUID `json:"disease_ids"`
+
+	// EventId Факт визита в календаре; null, если факта нет или он удалён.
+	EventId *openapi_types.UUID `json:"event_id"`
+
 	// FilesCount Количество прикреплённых файлов визита (0, если файлов нет).
 	FilesCount int                `json:"files_count"`
 	Id         openapi_types.UUID `json:"id"`
 	Note       *string            `json:"note"`
 	PetId      openapi_types.UUID `json:"pet_id"`
-	Reason     string             `json:"reason"`
-	VisitDate  openapi_types.Date `json:"visit_date"`
+
+	// PreviousVisitId Визит, повторным к которому является этот.
+	PreviousVisitId *openapi_types.UUID `json:"previous_visit_id"`
+	Reason          string              `json:"reason"`
+
+	// Reminders Незавершённые напоминания визита.
+	Reminders []VetVisitReminder `json:"reminders"`
+	VisitDate openapi_types.Date `json:"visit_date"`
+
+	// VisitTime HH:MM, местное время приёма.
+	VisitTime *string `json:"visit_time"`
+}
+
+// GetVetpassportFilesResponse defines model for GetVetpassportFilesResponse.
+type GetVetpassportFilesResponse struct {
+	Items []VetpassportFile `json:"items"`
 }
 
 // GetWidgetResponse defines model for GetWidgetResponse.
@@ -1754,14 +1921,21 @@ type ImportAllergy struct {
 type ImportDisease struct {
 	DiagnosedDate openapi_types.Date `json:"diagnosed_date"`
 
+	// History История изменений состояния.
+	History   *[]DiseaseStateChange `json:"history"`
+	IsChronic *bool                 `json:"is_chronic,omitempty"`
+
 	// LocalId Клиентский UUID заболевания в локальном хранилище устройства; используется только как временный ключ ссылки внутри этого запроса и как ключ соответствия в ответе, не сохраняется на сервере.
 	LocalId string  `json:"local_id"`
 	Name    string  `json:"name"`
 	Note    *string `json:"note"`
 
 	// PetLocalId Должен совпадать с одним из pets[].local_id этого же запроса.
-	PetLocalId string            `json:"pet_local_id"`
-	Status     DiseaseStatusEnum `json:"status"`
+	PetLocalId   string              `json:"pet_local_id"`
+	ResolvedDate *openapi_types.Date `json:"resolved_date"`
+
+	// Status remission — только у хронической болезни.
+	Status DiseaseStatusEnum `json:"status"`
 }
 
 // ImportLocalDataEvent defines model for ImportLocalDataEvent.
@@ -1773,8 +1947,11 @@ type ImportLocalDataEvent struct {
 	HasTime *bool `json:"has_time,omitempty"`
 
 	// LocalId Клиентский UUID события в локальном хранилище устройства; используется только как временный ключ ссылки внутри этого запроса и как ключ соответствия в ответе, не сохраняется на сервере.
-	LocalId string  `json:"local_id"`
-	Notes   *string `json:"notes,omitempty"`
+	LocalId string `json:"local_id"`
+
+	// MedicationLocalId local_id из medications[] того же питомца (факт приёма или покупка).
+	MedicationLocalId *string `json:"medication_local_id"`
+	Notes             *string `json:"notes,omitempty"`
 
 	// PetLocalIds От 1 до 10 различных значений; каждое должно совпадать с одним из pets[].local_id этого же запроса. Событие привязывается ко всем перечисленным питомцам.
 	PetLocalIds []string     `json:"pet_local_ids"`
@@ -1803,6 +1980,7 @@ type ImportLocalDataEvent struct {
 	// * heat_cycle — phase (EventHeatCyclePhaseEnum)
 	// * purchase — category (EventPurchaseCategoryEnum), price (0–10000000, валюта не хранится)
 	// * vaccination — name (1–100, название вакцины), vaccination_at (date-time, опционально). Системный тип: создаётся только флоу «Вакцинации»; POST /events и POST /reminder-plans с этим типом отклоняются (400), type и value у такой записи через PATCH не меняются (400).
+	// * vet_visit — reason (1–200), clinic (до 200, опционально), visit_date и visit_time (опционально, только у напоминаний визита). Системный тип: создаётся только флоу «Посещения ветеринара»; POST /events и POST /reminder-plans его отклоняют (400), type и value через PATCH не меняются (400).
 	//
 	// Поле status используется несколькими типами с разными допустимыми значениями (EventUrineStatusEnum, EventDefecationStatusEnum, EventDiarrheaStatusEnum, EventVomitStatusEnum, EventMoltingStatusEnum, EventEggLayingStatusEnum в зависимости от type) — конкретный enum для присланного type проверяется сервером, а не схемой.
 	Value EventValue `json:"value"`
@@ -1811,10 +1989,7 @@ type ImportLocalDataEvent struct {
 // ImportLocalDataPet defines model for ImportLocalDataPet.
 type ImportLocalDataPet struct {
 	BirthDate *openapi_types.Date `json:"birth_date,omitempty"`
-
-	// BodyCondition Кондиция тела питомца (body condition score), вычисляется/задаётся вручную, хранится как поле питомца.
-	BodyCondition *PetBodyConditionEnum `json:"body_condition,omitempty"`
-	Breed         *string               `json:"breed,omitempty"`
+	Breed     *string             `json:"breed,omitempty"`
 
 	// BreedCustom Собственное название породы. Допустимо только при breed = other.
 	BreedCustom      *string              `json:"breed_custom,omitempty"`
@@ -1858,7 +2033,7 @@ type ImportLocalDataRequest struct {
 	Pets        []ImportLocalDataPet `json:"pets"`
 	Profile     *GetProfileRequest   `json:"profile,omitempty"`
 
-	// ReminderPlans Переносимые настройки напоминаний с их незавершёнными напоминаниями (может быть пустым). pet_local_id должен совпадать с одним из pets[].local_id этого же запроса. Источник настроек сервер определяет по ссылкам medications[].reminder_plan_local_id и vaccinations[].next_reminder_plan_local_id, остальные — manual.
+	// ReminderPlans Переносимые настройки напоминаний с их незавершёнными напоминаниями (может быть пустым). pet_local_id должен совпадать с одним из pets[].local_id этого же запроса. Источник настроек сервер определяет по ссылкам medications[].reminder_plan_local_id, vaccinations[].next_reminder_plan_local_id и extra_reminder_plan_local_ids, vet_visits[].reminder_plan_local_ids; остальные — manual.
 	ReminderPlans []ImportReminderPlan `json:"reminder_plans"`
 
 	// Vaccinations Опционально: переносимые прививки. pet_local_id должен совпадать с одним из pets[].local_id этого же запроса.
@@ -1908,12 +2083,13 @@ type ImportLocalDataResponse struct {
 
 // ImportMedication defines model for ImportMedication.
 type ImportMedication struct {
-	Dosage  string              `json:"dosage"`
-	EndDate *openapi_types.Date `json:"end_date"`
+	AsNeeded bool `json:"as_needed"`
 
-	// FrequencyType Вид частоты приёма лекарства (по образцу раздела «Лекарства» Apple Health).
-	FrequencyType MedicationFrequencyTypeEnum `json:"frequency_type"`
-	IntervalDays  *int                        `json:"interval_days"`
+	// DiseaseLocalIds local_id из diseases[] того же питомца.
+	DiseaseLocalIds *[]string           `json:"disease_local_ids"`
+	Dosage          string              `json:"dosage"`
+	EndDate         *openapi_types.Date `json:"end_date"`
+	FinishedOn      *openapi_types.Date `json:"finished_on"`
 
 	// LocalId Клиентский UUID курса лекарств в локальном хранилище устройства; используется только как временный ключ ссылки внутри этого запроса и как ключ соответствия в ответе, не сохраняется на сервере.
 	LocalId string  `json:"local_id"`
@@ -1924,10 +2100,15 @@ type ImportMedication struct {
 	PetLocalId string `json:"pet_local_id"`
 
 	// ReminderPlanLocalId local_id настроек набора напоминаний из reminder_plans[] этого же запроса, для связывания без пересчёта расписания на сервере; после импорта настройкам записывается source=medication.
-	ReminderPlanLocalId *string               `json:"reminder_plan_local_id"`
-	StartDate           *openapi_types.Date   `json:"start_date"`
-	Times               *[]MedicationTimeSlot `json:"times"`
-	Weekdays            *[]int                `json:"weekdays"`
+	ReminderPlanLocalId *string `json:"reminder_plan_local_id"`
+	RemindersEnabled    *bool   `json:"reminders_enabled,omitempty"`
+
+	// Stages Обязательны при as_needed=false.
+	Stages    *[]MedicationStage  `json:"stages"`
+	StartDate *openapi_types.Date `json:"start_date"`
+
+	// VetVisitLocalId local_id из vet_visits[] того же питомца.
+	VetVisitLocalId *string `json:"vet_visit_local_id"`
 }
 
 // ImportReminder defines model for ImportReminder.
@@ -1955,7 +2136,7 @@ type ImportReminderPlan struct {
 	LocalId string  `json:"local_id"`
 	Notes   *string `json:"notes,omitempty"`
 
-	// PetLocalIds От 1 до 10 различных значений; каждое должно совпадать с одним из pets[].local_id этого же запроса. Для настроек, связанных с лекарством или вакцинацией, — ровно одно значение.
+	// PetLocalIds От 1 до 10 различных значений; каждое должно совпадать с одним из pets[].local_id этого же запроса. Для настроек, связанных с лекарством, вакцинацией или визитом, — ровно одно значение.
 	PetLocalIds []string `json:"pet_local_ids"`
 
 	// Reminders Незавершённые локальные напоминания. Переносятся как есть, расписание не пересчитывается, потолок 60 и правило «момент в будущем» не применяются. Закрытые напоминания не переносятся.
@@ -1997,6 +2178,7 @@ type ImportReminderPlan struct {
 	// * heat_cycle — phase (EventHeatCyclePhaseEnum)
 	// * purchase — category (EventPurchaseCategoryEnum), price (0–10000000, валюта не хранится)
 	// * vaccination — name (1–100, название вакцины), vaccination_at (date-time, опционально). Системный тип: создаётся только флоу «Вакцинации»; POST /events и POST /reminder-plans с этим типом отклоняются (400), type и value у такой записи через PATCH не меняются (400).
+	// * vet_visit — reason (1–200), clinic (до 200, опционально), visit_date и visit_time (опционально, только у напоминаний визита). Системный тип: создаётся только флоу «Посещения ветеринара»; POST /events и POST /reminder-plans его отклоняют (400), type и value через PATCH не меняются (400).
 	//
 	// Поле status используется несколькими типами с разными допустимыми значениями (EventUrineStatusEnum, EventDefecationStatusEnum, EventDiarrheaStatusEnum, EventVomitStatusEnum, EventMoltingStatusEnum, EventEggLayingStatusEnum в зависимости от type) — конкретный enum для присланного type проверяется сервером, а не схемой.
 	Value EventValue `json:"value"`
@@ -2057,16 +2239,35 @@ type ImportVaccination struct {
 
 // ImportVetVisit defines model for ImportVetVisit.
 type ImportVetVisit struct {
-	Clinic *string `json:"clinic"`
+	Clinic      *string    `json:"clinic"`
+	CompletedAt *time.Time `json:"completed_at"`
+
+	// Cost Стоимость; валюта не хранится.
+	Cost *float32 `json:"cost"`
+
+	// DiseaseLocalIds local_id из diseases[] того же питомца.
+	DiseaseLocalIds *[]string `json:"disease_local_ids"`
+
+	// EventLocalId local_id факта из events[] (type=vet_visit) того же питомца; только вместе с completed_at.
+	EventLocalId *string `json:"event_local_id"`
 
 	// LocalId Клиентский UUID визита к ветеринару в локальном хранилище устройства; используется только как временный ключ ссылки внутри этого запроса и как ключ соответствия в ответе, не сохраняется на сервере.
 	LocalId string  `json:"local_id"`
 	Note    *string `json:"note"`
 
 	// PetLocalId Должен совпадать с одним из pets[].local_id этого же запроса.
-	PetLocalId string             `json:"pet_local_id"`
-	Reason     string             `json:"reason"`
-	VisitDate  openapi_types.Date `json:"visit_date"`
+	PetLocalId string `json:"pet_local_id"`
+
+	// PreviousVisitLocalId local_id из vet_visits[] того же питомца.
+	PreviousVisitLocalId *string `json:"previous_visit_local_id"`
+	Reason               string  `json:"reason"`
+
+	// ReminderPlanLocalIds local_id из reminder_plans[] (type=vet_visit, once); после импорта source=vet_visit.
+	ReminderPlanLocalIds *[]string          `json:"reminder_plan_local_ids"`
+	VisitDate            openapi_types.Date `json:"visit_date"`
+
+	// VisitTime HH:MM[:SS]
+	VisitTime *string `json:"visit_time"`
 }
 
 // ImportedAllergy defines model for ImportedAllergy.
@@ -2132,8 +2333,38 @@ type ItemsArrayActivitiesModel struct {
 	Events []GetEventResponse `json:"events"`
 }
 
-// MedicationFrequencyTypeEnum Вид частоты приёма лекарства (по образцу раздела «Лекарства» Apple Health).
+// MedicationFrequencyTypeEnum Вид частоты этапа расписания лекарства. «По необходимости» — не частота, а поле as_needed лекарства.
 type MedicationFrequencyTypeEnum string
+
+// MedicationReminders defines model for MedicationReminders.
+type MedicationReminders struct {
+	// CanAdd Сколько напоминаний можно добавить сейчас: min(60 − remaining, число моментов расписания позже последнего созданного напоминания и позже текущего момента). 0 у завершённого курса и as_needed.
+	CanAdd int `json:"can_add"`
+
+	// Enabled Пользователь хочет получать напоминания (reminders_enabled). Исчерпание набора его не меняет.
+	Enabled bool `json:"enabled"`
+
+	// Remaining Число незавершённых напоминаний с моментом в будущем.
+	Remaining int `json:"remaining"`
+}
+
+// MedicationStage Этап расписания лекарства. Этапы идут подряд: первый начинается в start_date, каждый следующий — на следующий день после окончания предыдущего.
+type MedicationStage struct {
+	// DurationDays Длительность этапа в днях; обязательна у всех этапов, кроме последнего, у последнего отсутствует (его конец задаёт end_date).
+	DurationDays *int `json:"duration_days"`
+
+	// FrequencyType Вид частоты этапа расписания лекарства. «По необходимости» — не частота, а поле as_needed лекарства.
+	FrequencyType MedicationFrequencyTypeEnum `json:"frequency_type"`
+
+	// IntervalDays Обязателен, если и только если frequency_type=every_n_days; отсчитывается от первого дня своего этапа.
+	IntervalDays *int `json:"interval_days"`
+
+	// Times Времена приёма в день, без повторов.
+	Times []MedicationTimeSlot `json:"times"`
+
+	// Weekdays Дни недели (пн=1..вс=7); обязательны, если и только если frequency_type=specific_days.
+	Weekdays *[]int `json:"weekdays"`
+}
 
 // MedicationTimeSlot defines model for MedicationTimeSlot.
 type MedicationTimeSlot struct {
@@ -2252,9 +2483,6 @@ type PetAccessUpdateRoleRequest struct {
 	Role PetAccessGrantRoleEnum `json:"role"`
 }
 
-// PetBodyConditionEnum Кондиция тела питомца (body condition score), вычисляется/задаётся вручную, хранится как поле питомца.
-type PetBodyConditionEnum string
-
 // PetCodePreviewResponse Предпросмотр по коду. Заполнено ровно одно из полей transfer / access — в соответствии с type.
 type PetCodePreviewResponse struct {
 	Access   *PetAccessInvitePreviewResponse `json:"access,omitempty"`
@@ -2286,6 +2514,45 @@ type PetEventsAvailableFilters struct {
 		Count int          `json:"count"`
 		Type  GetEventEnum `json:"type"`
 	} `json:"types"`
+}
+
+// PetListTask Дело питомца для списка: последнее наступившее незавершённое напоминание, а если таких нет — ближайшее в пределах 7 дней. Поле отсутствует, когда дел нет.
+type PetListTask struct {
+	// RemindAt Момент напоминания; раньше текущего — напоминание просрочено.
+	RemindAt   time.Time          `json:"remind_at"`
+	ReminderId openapi_types.UUID `json:"reminder_id"`
+
+	// SourceTitle Название записи, из которой созданы настройки (лекарство, вакцинация, причина визита).
+	SourceTitle *string      `json:"source_title,omitempty"`
+	Type        GetEventEnum `json:"type"`
+
+	// Value Типизированное значение события. Состав полей определяется полем type события (размеченное объединение, дискриминатор — type; см. требование «Модель значения события и реестр метрик»). На уровне схемы перечислены все возможные поля; обязательность, диапазоны и допустимость поля для конкретного type проверяются сервером по единому реестру метрик. Поле, не описанное формой value для данного type, даёт 400, а не игнорируется молча.
+	//
+	// Состав по типам:
+	// * weight — amount (кг, 0.001–400)
+	// * temperature — amount (°C, 0–50), kind (EventTemperatureKindEnum)
+	// * feeding — amount (0.01–5000), unit, food
+	// * water — amount (мл, 0.1–5000)
+	// * activity — duration_min (1–1440), kind (EventActivityKindEnum), distance_m (0–100000, опционально)
+	// * sleep — duration_min (1–1440)
+	// * medication — name (1–100), dose_amount (0.001–10000) и dose_unit — только вместе, опционально
+	// * hygiene — procedure
+	// * mood — state
+	// * urine — status (EventUrineStatusEnum)
+	// * defecation — status (EventDefecationStatusEnum)
+	// * diarrhea — status (EventDiarrheaStatusEnum)
+	// * vomit — status (EventVomitStatusEnum)
+	// * other — label (1–50)
+	// * molting — status (EventMoltingStatusEnum)
+	// * egg_laying — count (шт., 1–200), status (EventEggLayingStatusEnum, опционально)
+	// * water_quality — temperature_c (°C, 0–40, опц.), ph (0–14, опц.), ammonia_ppm (ppm, 0–10, опц.), changed_volume_ml (мл, 0–200000, опц.) — хотя бы одно из четырёх обязательно
+	// * heat_cycle — phase (EventHeatCyclePhaseEnum)
+	// * purchase — category (EventPurchaseCategoryEnum), price (0–10000000, валюта не хранится)
+	// * vaccination — name (1–100, название вакцины), vaccination_at (date-time, опционально). Системный тип: создаётся только флоу «Вакцинации»; POST /events и POST /reminder-plans с этим типом отклоняются (400), type и value у такой записи через PATCH не меняются (400).
+	// * vet_visit — reason (1–200), clinic (до 200, опционально), visit_date и visit_time (опционально, только у напоминаний визита). Системный тип: создаётся только флоу «Посещения ветеринара»; POST /events и POST /reminder-plans его отклоняют (400), type и value через PATCH не меняются (400).
+	//
+	// Поле status используется несколькими типами с разными допустимыми значениями (EventUrineStatusEnum, EventDefecationStatusEnum, EventDiarrheaStatusEnum, EventVomitStatusEnum, EventMoltingStatusEnum, EventEggLayingStatusEnum в зависимости от type) — конкретный enum для присланного type проверяется сервером, а не схемой.
+	Value EventValue `json:"value"`
 }
 
 // PetOwnerRef Владелец питомца. Для собственных питомцев — сам пользователь.
@@ -2441,6 +2708,7 @@ type ReminderPlanRequest struct {
 	// * heat_cycle — phase (EventHeatCyclePhaseEnum)
 	// * purchase — category (EventPurchaseCategoryEnum), price (0–10000000, валюта не хранится)
 	// * vaccination — name (1–100, название вакцины), vaccination_at (date-time, опционально). Системный тип: создаётся только флоу «Вакцинации»; POST /events и POST /reminder-plans с этим типом отклоняются (400), type и value у такой записи через PATCH не меняются (400).
+	// * vet_visit — reason (1–200), clinic (до 200, опционально), visit_date и visit_time (опционально, только у напоминаний визита). Системный тип: создаётся только флоу «Посещения ветеринара»; POST /events и POST /reminder-plans его отклоняют (400), type и value через PATCH не меняются (400).
 	//
 	// Поле status используется несколькими типами с разными допустимыми значениями (EventUrineStatusEnum, EventDefecationStatusEnum, EventDiarrheaStatusEnum, EventVomitStatusEnum, EventMoltingStatusEnum, EventEggLayingStatusEnum в зависимости от type) — конкретный enum для присланного type проверяется сервером, а не схемой.
 	Value EventValue `json:"value"`
@@ -2477,13 +2745,13 @@ type ReminderPlanResponse struct {
 	// Reminders Незавершённые напоминания настроек.
 	Reminders []ReminderRef `json:"reminders"`
 
-	// Source Источник настроек: manual — создано пользователем; medication — набор напоминаний лекарства; vaccination — напоминание на дату и время следующей вакцинации; vaccination_extra — дополнительное напоминание вакцинации.
+	// Source Источник настроек: manual — создано пользователем; medication — набор напоминаний лекарства; vaccination — напоминание на дату и время следующей вакцинации; vaccination_extra — дополнительное напоминание вакцинации. vet_visit — напоминание запланированного визита к ветеринару.
 	Source ReminderSourceEnum `json:"source"`
 
-	// SourceId medication.id либо vaccination.id; null при source=manual.
+	// SourceId medication.id, vaccination.id либо vet_visit.id; null при source=manual.
 	SourceId *openapi_types.UUID `json:"source_id"`
 
-	// SourceTitle Название лекарства либо вакцинации; null при source=manual.
+	// SourceTitle Название лекарства или вакцинации либо причина визита; null при source=manual.
 	SourceTitle *string `json:"source_title"`
 
 	// StartDate Дата начала расписания; при frequency_type=once — дата напоминания.
@@ -2516,6 +2784,7 @@ type ReminderPlanResponse struct {
 	// * heat_cycle — phase (EventHeatCyclePhaseEnum)
 	// * purchase — category (EventPurchaseCategoryEnum), price (0–10000000, валюта не хранится)
 	// * vaccination — name (1–100, название вакцины), vaccination_at (date-time, опционально). Системный тип: создаётся только флоу «Вакцинации»; POST /events и POST /reminder-plans с этим типом отклоняются (400), type и value у такой записи через PATCH не меняются (400).
+	// * vet_visit — reason (1–200), clinic (до 200, опционально), visit_date и visit_time (опционально, только у напоминаний визита). Системный тип: создаётся только флоу «Посещения ветеринара»; POST /events и POST /reminder-plans его отклоняют (400), type и value через PATCH не меняются (400).
 	//
 	// Поле status используется несколькими типами с разными допустимыми значениями (EventUrineStatusEnum, EventDefecationStatusEnum, EventDiarrheaStatusEnum, EventVomitStatusEnum, EventMoltingStatusEnum, EventEggLayingStatusEnum в зависимости от type) — конкретный enum для присланного type проверяется сервером, а не схемой.
 	Value EventValue `json:"value"`
@@ -2560,7 +2829,7 @@ type ReminderResponse struct {
 	PlanFiles []EventFile        `json:"plan_files"`
 	PlanId    openapi_types.UUID `json:"plan_id"`
 
-	// PlanSource Источник настроек: manual — создано пользователем; medication — набор напоминаний лекарства; vaccination — напоминание на дату и время следующей вакцинации; vaccination_extra — дополнительное напоминание вакцинации.
+	// PlanSource Источник настроек: manual — создано пользователем; medication — набор напоминаний лекарства; vaccination — напоминание на дату и время следующей вакцинации; vaccination_extra — дополнительное напоминание вакцинации. vet_visit — напоминание запланированного визита к ветеринару.
 	PlanSource ReminderSourceEnum `json:"plan_source"`
 
 	// PlanSourceTitle Название лекарства либо вакцинации; null при plan_source=manual.
@@ -2600,6 +2869,7 @@ type ReminderResponse struct {
 	// * heat_cycle — phase (EventHeatCyclePhaseEnum)
 	// * purchase — category (EventPurchaseCategoryEnum), price (0–10000000, валюта не хранится)
 	// * vaccination — name (1–100, название вакцины), vaccination_at (date-time, опционально). Системный тип: создаётся только флоу «Вакцинации»; POST /events и POST /reminder-plans с этим типом отклоняются (400), type и value у такой записи через PATCH не меняются (400).
+	// * vet_visit — reason (1–200), clinic (до 200, опционально), visit_date и visit_time (опционально, только у напоминаний визита). Системный тип: создаётся только флоу «Посещения ветеринара»; POST /events и POST /reminder-plans его отклоняют (400), type и value через PATCH не меняются (400).
 	//
 	// Поле status используется несколькими типами с разными допустимыми значениями (EventUrineStatusEnum, EventDefecationStatusEnum, EventDiarrheaStatusEnum, EventVomitStatusEnum, EventMoltingStatusEnum, EventEggLayingStatusEnum в зависимости от type) — конкретный enum для присланного type проверяется сервером, а не схемой.
 	Value EventValue `json:"value"`
@@ -2608,7 +2878,7 @@ type ReminderResponse struct {
 	Weekdays *[]int `json:"weekdays"`
 }
 
-// ReminderSourceEnum Источник настроек: manual — создано пользователем; medication — набор напоминаний лекарства; vaccination — напоминание на дату и время следующей вакцинации; vaccination_extra — дополнительное напоминание вакцинации.
+// ReminderSourceEnum Источник настроек: manual — создано пользователем; medication — набор напоминаний лекарства; vaccination — напоминание на дату и время следующей вакцинации; vaccination_extra — дополнительное напоминание вакцинации. vet_visit — напоминание запланированного визита к ветеринару.
 type ReminderSourceEnum string
 
 // UpcomingReminderItem defines model for UpcomingReminderItem.
@@ -2616,9 +2886,12 @@ type UpcomingReminderItem struct {
 	Id openapi_types.UUID `json:"id"`
 
 	// Pets Видимые (не мягко удалённые) питомцы записи, от 1 до 10; запись одна на всех питомцев (см. «Общие требования: Несколько питомцев в событии и напоминании»).
-	Pets     []EventPetRef      `json:"pets"`
-	PlanId   openapi_types.UUID `json:"plan_id"`
-	RemindAt time.Time          `json:"remind_at"`
+	Pets   []EventPetRef      `json:"pets"`
+	PlanId openapi_types.UUID `json:"plan_id"`
+
+	// RemainingAfter У напоминаний лекарства, расписание которого продолжается дальше созданных напоминаний, — число незавершённых напоминаний набора после этого, если оно не больше 5; иначе и у прочих — null.
+	RemainingAfter *int      `json:"remaining_after"`
+	RemindAt       time.Time `json:"remind_at"`
 
 	// RepeatIndex 0 — само напоминание; 1…14 — его повтор (id и plan_id те же, remind_at — момент повтора). Повторы существуют, пока напоминание на следующую вакцинацию с повтором не закрыто.
 	RepeatIndex int          `json:"repeat_index"`
@@ -2647,6 +2920,7 @@ type UpcomingReminderItem struct {
 	// * heat_cycle — phase (EventHeatCyclePhaseEnum)
 	// * purchase — category (EventPurchaseCategoryEnum), price (0–10000000, валюта не хранится)
 	// * vaccination — name (1–100, название вакцины), vaccination_at (date-time, опционально). Системный тип: создаётся только флоу «Вакцинации»; POST /events и POST /reminder-plans с этим типом отклоняются (400), type и value у такой записи через PATCH не меняются (400).
+	// * vet_visit — reason (1–200), clinic (до 200, опционально), visit_date и visit_time (опционально, только у напоминаний визита). Системный тип: создаётся только флоу «Посещения ветеринара»; POST /events и POST /reminder-plans его отклоняют (400), type и value через PATCH не меняются (400).
 	//
 	// Поле status используется несколькими типами с разными допустимыми значениями (EventUrineStatusEnum, EventDefecationStatusEnum, EventDiarrheaStatusEnum, EventVomitStatusEnum, EventMoltingStatusEnum, EventEggLayingStatusEnum в зависимости от type) — конкретный enum для присланного type проверяется сервером, а не схемой.
 	Value EventValue `json:"value"`
@@ -2664,12 +2938,21 @@ type UpdateAllergyRequest struct {
 // UpdateDiseaseRequest defines model for UpdateDiseaseRequest.
 type UpdateDiseaseRequest struct {
 	DiagnosedDate *openapi_types.Date `json:"diagnosed_date,omitempty"`
+	IsChronic     *bool               `json:"is_chronic,omitempty"`
 	Name          *string             `json:"name,omitempty"`
 	Note          *string             `json:"note"`
-	Status        *DiseaseStatusEnum  `json:"status,omitempty"`
+
+	// ResolvedDate YYYY-MM-DD; "" очищает. Только при status=cured, не раньше diagnosed_date.
+	ResolvedDate *string `json:"resolved_date"`
+
+	// Status remission — только у хронической болезни.
+	Status *DiseaseStatusEnum `json:"status,omitempty"`
+
+	// StatusDate Дата изменения состояния по календарю пользователя; обязателен, если status меняется.
+	StatusDate *openapi_types.Date `json:"status_date"`
 }
 
-// UpdateEventRequest Частичное обновление события; хотя бы одно из date/type/notes/value/pet_ids. Владение проверяется по владельцу записи, а не по питомцу из запроса.
+// UpdateEventRequest Частичное обновление события; хотя бы одно из date/type/notes/value/pet_ids. Владение проверяется по владельцу записи, а не по питомцу из запроса. medication_id не передаётся: связь сохраняется, пока тип, категория и питомцы события её допускают, и снимается, если перестают.
 type UpdateEventRequest struct {
 	// Date Если передана, не может быть позднее текущего момента UTC плюс допуск 5 минут — иначе 400 (см. «Редактирование события — Backend»).
 	Date  *time.Time `json:"date,omitempty"`
@@ -2702,36 +2985,42 @@ type UpdateEventRequest struct {
 	// * heat_cycle — phase (EventHeatCyclePhaseEnum)
 	// * purchase — category (EventPurchaseCategoryEnum), price (0–10000000, валюта не хранится)
 	// * vaccination — name (1–100, название вакцины), vaccination_at (date-time, опционально). Системный тип: создаётся только флоу «Вакцинации»; POST /events и POST /reminder-plans с этим типом отклоняются (400), type и value у такой записи через PATCH не меняются (400).
+	// * vet_visit — reason (1–200), clinic (до 200, опционально), visit_date и visit_time (опционально, только у напоминаний визита). Системный тип: создаётся только флоу «Посещения ветеринара»; POST /events и POST /reminder-plans его отклоняют (400), type и value через PATCH не меняются (400).
 	//
 	// Поле status используется несколькими типами с разными допустимыми значениями (EventUrineStatusEnum, EventDefecationStatusEnum, EventDiarrheaStatusEnum, EventVomitStatusEnum, EventMoltingStatusEnum, EventEggLayingStatusEnum в зависимости от type) — конкретный enum для присланного type проверяется сервером, а не схемой.
 	Value *EventValue `json:"value,omitempty"`
 }
 
-// UpdateMedicationRequest defines model for UpdateMedicationRequest.
+// UpdateMedicationRequest Частичное обновление. Изменение as_needed/start_date/end_date/stages очищает finished_on.
 type UpdateMedicationRequest struct {
-	Dosage  *string             `json:"dosage,omitempty"`
+	AsNeeded *bool `json:"as_needed,omitempty"`
+
+	// DiseaseIds Отсутствие или null — не менять; [] — убрать все болезни.
+	DiseaseIds *[]openapi_types.UUID `json:"disease_ids"`
+	Dosage     *string               `json:"dosage,omitempty"`
+
+	// EndDate Переданный null убирает дату окончания; отсутствие поля — не менять.
 	EndDate *openapi_types.Date `json:"end_date"`
+	Name    *string             `json:"name,omitempty"`
 
-	// FrequencyType Вид частоты приёма лекарства (по образцу раздела «Лекарства» Apple Health).
-	FrequencyType *MedicationFrequencyTypeEnum `json:"frequency_type,omitempty"`
-	IntervalDays  *int                         `json:"interval_days"`
-	Name          *string                      `json:"name,omitempty"`
-	Note          *string                      `json:"note"`
+	// Note "" очищает.
+	Note *string `json:"note"`
 
-	// RegenerateReminders Если поля расписания меняются и у курса есть набор напоминаний (reminder_plan_id) — true применяет новое расписание к настройкам набора (жёсткое удаление будущих незавершённых напоминаний + создание новых), false/отсутствие — сохраняет набор как есть. При переходе в frequency_type=as_needed при наличии набора обязателен true (набор удаляется целиком).
-	RegenerateReminders *bool                 `json:"regenerate_reminders,omitempty"`
-	StartDate           *openapi_types.Date   `json:"start_date"`
-	Times               *[]MedicationTimeSlot `json:"times"`
-	Weekdays            *[]int                `json:"weekdays"`
+	// RegenerateReminders Если расписание изменено и набор есть: true — будущие незавершённые напоминания пересоздаются, false — набор не меняется. При переходе на as_needed с набором обязателен true.
+	RegenerateReminders *bool `json:"regenerate_reminders,omitempty"`
+
+	// Stages Передаётся целиком.
+	Stages    *[]MedicationStage  `json:"stages"`
+	StartDate *openapi_types.Date `json:"start_date"`
+
+	// VetVisitId uuid визита; "" — убрать связь; отсутствие или null — не менять.
+	VetVisitId *string `json:"vet_visit_id"`
 }
 
 // UpdatePetProfileRequest defines model for UpdatePetProfileRequest.
 type UpdatePetProfileRequest struct {
 	BirthDate *openapi_types.Date `json:"birth_date,omitempty"`
-
-	// BodyCondition Кондиция тела питомца (body condition score), вычисляется/задаётся вручную, хранится как поле питомца.
-	BodyCondition *PetBodyConditionEnum `json:"body_condition,omitempty"`
-	Breed         *string               `json:"breed,omitempty"`
+	Breed     *string             `json:"breed,omitempty"`
 
 	// BreedCustom Собственное название породы. Допустимо только при итоговом breed = other; отсутствие ключа не меняет значение, пустая строка очищает поле. При смене breed на значение, отличное от other, поле очищается автоматически.
 	BreedCustom *string `json:"breed_custom,omitempty"`
@@ -2745,7 +3034,7 @@ type UpdatePetProfileRequest struct {
 	GroupSize  *int                 `json:"group_size"`
 	Habitation *GetHabilitationEnum `json:"habitation,omitempty"`
 
-	// MicrochipNumber Профильное поле группы видов «Млекопитающие». Отсутствие ключа не меняет значение, пустая строка очищает поле (то же соглашение, что и body_condition).
+	// MicrochipNumber Профильное поле группы видов «Млекопитающие». Отсутствие ключа не меняет значение, пустая строка очищает поле.
 	MicrochipNumber *string `json:"microchip_number"`
 
 	// Microchipped Профильное поле группы видов «Млекопитающие» (см. «Профильные поля питомца по видам», «Редактирование питомца — Backend»). Отсутствие ключа не меняет значение.
@@ -2821,6 +3110,7 @@ type UpdateReminderPlanRequest struct {
 	// * heat_cycle — phase (EventHeatCyclePhaseEnum)
 	// * purchase — category (EventPurchaseCategoryEnum), price (0–10000000, валюта не хранится)
 	// * vaccination — name (1–100, название вакцины), vaccination_at (date-time, опционально). Системный тип: создаётся только флоу «Вакцинации»; POST /events и POST /reminder-plans с этим типом отклоняются (400), type и value у такой записи через PATCH не меняются (400).
+	// * vet_visit — reason (1–200), clinic (до 200, опционально), visit_date и visit_time (опционально, только у напоминаний визита). Системный тип: создаётся только флоу «Посещения ветеринара»; POST /events и POST /reminder-plans его отклоняют (400), type и value через PATCH не меняются (400).
 	//
 	// Поле status используется несколькими типами с разными допустимыми значениями (EventUrineStatusEnum, EventDefecationStatusEnum, EventDiarrheaStatusEnum, EventVomitStatusEnum, EventMoltingStatusEnum, EventEggLayingStatusEnum в зависимости от type) — конкретный enum для присланного type проверяется сервером, а не схемой.
 	Value *EventValue `json:"value,omitempty"`
@@ -2887,10 +3177,28 @@ type UpdateVaccinationResponse struct {
 
 // UpdateVetVisitRequest defines model for UpdateVetVisitRequest.
 type UpdateVetVisitRequest struct {
-	Clinic    *string             `json:"clinic"`
-	Note      *string             `json:"note"`
-	Reason    *string             `json:"reason,omitempty"`
-	VisitDate *openapi_types.Date `json:"visit_date,omitempty"`
+	Clinic *string `json:"clinic"`
+
+	// Cost Переданный null очищает; отсутствие поля — не менять.
+	Cost *float32 `json:"cost"`
+
+	// DiseaseIds Отсутствие или null — не менять; [] — убрать все болезни.
+	DiseaseIds *[]openapi_types.UUID `json:"disease_ids"`
+
+	// FollowUp Повторный приём: отдельный визит с previous_visit_id и теми же причиной, клиникой и болезнями. Его момент позже момента исходного визита.
+	FollowUp *VetVisitFollowUp `json:"follow_up,omitempty"`
+
+	// NewDisease Болезнь, создаваемая вместе с визитом (status=active, diagnosed_date=visit_date); для визита с датой в будущем — 400.
+	NewDisease *VetVisitNewDisease `json:"new_disease,omitempty"`
+	Note       *string             `json:"note"`
+	Reason     *string             `json:"reason,omitempty"`
+
+	// Reminders Полный новый список; у сохраняемого элемента — plan_id; [] удаляет все; отсутствие поля — не менять (при смене даты/времени визита напоминания сдвигаются на тот же интервал).
+	Reminders *[]VetVisitReminderInput `json:"reminders"`
+	VisitDate *openapi_types.Date      `json:"visit_date,omitempty"`
+
+	// VisitTime HH:MM[:SS]; "" очищает; отсутствие — не менять.
+	VisitTime *string `json:"visit_time"`
 }
 
 // VaccinationBulkItemResponse defines model for VaccinationBulkItemResponse.
@@ -2933,6 +3241,66 @@ type VaccinationExtraReminderResponse struct {
 // VaccinationReminderRepeatEnum Повтор напоминания на следующую вакцинацию, пока оно не закрыто (до 14 повторов): none — без повтора, daily — каждый день, every_2_days — через день, every_3_days — раз в три дня. Повторы приходят как дополнительные локальные уведомления (GET /reminders/upcoming, repeat_index > 0) и в календаре не показываются.
 type VaccinationReminderRepeatEnum string
 
+// VetVisitFollowUp Повторный приём: отдельный визит с previous_visit_id и теми же причиной, клиникой и болезнями. Его момент позже момента исходного визита.
+type VetVisitFollowUp struct {
+	// Reminders Напоминания повторного визита.
+	Reminders *[]VetVisitReminderInput `json:"reminders"`
+	VisitDate openapi_types.Date       `json:"visit_date"`
+
+	// VisitTime HH:MM[:SS]
+	VisitTime *string `json:"visit_time"`
+}
+
+// VetVisitNewDisease Болезнь, создаваемая вместе с визитом (status=active, diagnosed_date=visit_date); для визита с датой в будущем — 400.
+type VetVisitNewDisease struct {
+	Name string `json:"name"`
+}
+
+// VetVisitReminder Незавершённое напоминание визита.
+type VetVisitReminder struct {
+	Date openapi_types.Date `json:"date"`
+
+	// PlanId Настройки напоминания (source=vet_visit).
+	PlanId openapi_types.UUID `json:"plan_id"`
+
+	// Time HH:MM, местное время пояса настроек.
+	Time string `json:"time"`
+}
+
+// VetVisitReminderInput defines model for VetVisitReminderInput.
+type VetVisitReminderInput struct {
+	Date openapi_types.Date `json:"date"`
+
+	// PlanId Только в PATCH: id настроек сохраняемого напоминания.
+	PlanId *openapi_types.UUID `json:"plan_id"`
+
+	// Time HH:MM[:SS] в поясе tz. Момент строго в будущем и не позже момента визита (визит без времени — не позже конца дня визита).
+	Time string `json:"time"`
+}
+
+// VetpassportFile defines model for VetpassportFile.
+type VetpassportFile struct {
+	ContentType string             `json:"content_type"`
+	FileId      openapi_types.UUID `json:"file_id"`
+
+	// Filename null для фотографий и для документов без переданного имени.
+	Filename *string `json:"filename"`
+
+	// RecordDate Основная дата записи: administered_date, diagnosed_date, visit_date, detected_date, start_date; null, если её нет.
+	RecordDate *openapi_types.Date `json:"record_date"`
+	RecordId   openapi_types.UUID  `json:"record_id"`
+
+	// RecordTitle Название вакцины, болезни, причина визита, аллерген, название лекарства.
+	RecordTitle string                    `json:"record_title"`
+	RecordType  VetpassportRecordTypeEnum `json:"record_type"`
+
+	// Url Presigned GET URL — временная ссылка, не постоянный адрес.
+	Url string `json:"url"`
+}
+
+// VetpassportRecordTypeEnum defines model for VetpassportRecordTypeEnum.
+type VetpassportRecordTypeEnum string
+
 // WidgetPet defines model for WidgetPet.
 type WidgetPet struct {
 	Id   openapi_types.UUID `json:"id"`
@@ -2972,6 +3340,7 @@ type WidgetQuickAction struct {
 	// * heat_cycle — phase (EventHeatCyclePhaseEnum)
 	// * purchase — category (EventPurchaseCategoryEnum), price (0–10000000, валюта не хранится)
 	// * vaccination — name (1–100, название вакцины), vaccination_at (date-time, опционально). Системный тип: создаётся только флоу «Вакцинации»; POST /events и POST /reminder-plans с этим типом отклоняются (400), type и value у такой записи через PATCH не меняются (400).
+	// * vet_visit — reason (1–200), clinic (до 200, опционально), visit_date и visit_time (опционально, только у напоминаний визита). Системный тип: создаётся только флоу «Посещения ветеринара»; POST /events и POST /reminder-plans его отклоняют (400), type и value через PATCH не меняются (400).
 	//
 	// Поле status используется несколькими типами с разными допустимыми значениями (EventUrineStatusEnum, EventDefecationStatusEnum, EventDiarrheaStatusEnum, EventVomitStatusEnum, EventMoltingStatusEnum, EventEggLayingStatusEnum в зависимости от type) — конкретный enum для присланного type проверяется сервером, а не схемой.
 	Value EventValue `json:"value"`
@@ -3256,7 +3625,7 @@ type DeleteMedicationParams struct {
 
 // GetMedicationParams defines parameters for GetMedication.
 type GetMedicationParams struct {
-	// Tz Часовой пояс клиента — имя IANA (например, Europe/Moscow). Обязателен: значения по умолчанию нет. Календарные даты и время суток запроса/курса (administered_date, next_date, administered_time, next_time у прививок; start_date, end_date, times у курсов лекарств) трактуются как местное время этого пояса: связанные напоминания создаются/переносятся на соответствующий момент времени, next_dose вычисляется так же. Отсутствующий tz, неизвестное имя пояса и значение Local — 400 VALIDATION_ERROR.
+	// Tz Часовой пояс клиента — имя IANA (например, Europe/Moscow). Обязателен: значения по умолчанию нет. Календарные даты и время суток запроса и записи (administered_date, next_date, administered_time, next_time у прививок; start_date, end_date, times этапов у лекарств; visit_date, visit_time и напоминания у визитов) трактуются как местное время этого пояса; в нём же определяется «сегодня». Отсутствующий tz, неизвестное имя пояса и значение Local — 400 VALIDATION_ERROR.
 	Tz ScheduleTimeZone `form:"tz" json:"tz"`
 
 	// XAppVersion Версия мобильного приложения в формате MAJOR.MINOR.PATCH; приложение отправляет её в каждом запросе. Используется только для диагностики (лог, тег Sentry): отсутствие или некорректное значение не приводят к ошибке и не меняют ответ.
@@ -3265,7 +3634,16 @@ type GetMedicationParams struct {
 
 // PatchMedicationParams defines parameters for PatchMedication.
 type PatchMedicationParams struct {
-	// Tz Часовой пояс клиента — имя IANA (например, Europe/Moscow). Обязателен: значения по умолчанию нет. Календарные даты и время суток запроса/курса (administered_date, next_date, administered_time, next_time у прививок; start_date, end_date, times у курсов лекарств) трактуются как местное время этого пояса: связанные напоминания создаются/переносятся на соответствующий момент времени, next_dose вычисляется так же. Отсутствующий tz, неизвестное имя пояса и значение Local — 400 VALIDATION_ERROR.
+	// Tz Часовой пояс клиента — имя IANA (например, Europe/Moscow). Обязателен: значения по умолчанию нет. Календарные даты и время суток запроса и записи (administered_date, next_date, administered_time, next_time у прививок; start_date, end_date, times этапов у лекарств; visit_date, visit_time и напоминания у визитов) трактуются как местное время этого пояса; в нём же определяется «сегодня». Отсутствующий tz, неизвестное имя пояса и значение Local — 400 VALIDATION_ERROR.
+	Tz ScheduleTimeZone `form:"tz" json:"tz"`
+
+	// XAppVersion Версия мобильного приложения в формате MAJOR.MINOR.PATCH; приложение отправляет её в каждом запросе. Используется только для диагностики (лог, тег Sentry): отсутствие или некорректное значение не приводят к ошибке и не меняют ответ.
+	XAppVersion *AppVersion `json:"X-App-Version,omitempty"`
+}
+
+// PostMedicationFinishParams defines parameters for PostMedicationFinish.
+type PostMedicationFinishParams struct {
+	// Tz Часовой пояс клиента — имя IANA (например, Europe/Moscow). Обязателен: значения по умолчанию нет. Календарные даты и время суток запроса и записи (administered_date, next_date, administered_time, next_time у прививок; start_date, end_date, times этапов у лекарств; visit_date, visit_time и напоминания у визитов) трактуются как местное время этого пояса; в нём же определяется «сегодня». Отсутствующий tz, неизвестное имя пояса и значение Local — 400 VALIDATION_ERROR.
 	Tz ScheduleTimeZone `form:"tz" json:"tz"`
 
 	// XAppVersion Версия мобильного приложения в формате MAJOR.MINOR.PATCH; приложение отправляет её в каждом запросе. Используется только для диагностики (лог, тег Sentry): отсутствие или некорректное значение не приводят к ошибке и не меняют ответ.
@@ -3280,7 +3658,16 @@ type DeleteMedicationRemindersParams struct {
 
 // PostMedicationRemindersParams defines parameters for PostMedicationReminders.
 type PostMedicationRemindersParams struct {
-	// Tz Часовой пояс клиента — имя IANA (например, Europe/Moscow). Обязателен: значения по умолчанию нет. Календарные даты и время суток запроса/курса (administered_date, next_date, administered_time, next_time у прививок; start_date, end_date, times у курсов лекарств) трактуются как местное время этого пояса: связанные напоминания создаются/переносятся на соответствующий момент времени, next_dose вычисляется так же. Отсутствующий tz, неизвестное имя пояса и значение Local — 400 VALIDATION_ERROR.
+	// Tz Часовой пояс клиента — имя IANA (например, Europe/Moscow). Обязателен: значения по умолчанию нет. Календарные даты и время суток запроса и записи (administered_date, next_date, administered_time, next_time у прививок; start_date, end_date, times этапов у лекарств; visit_date, visit_time и напоминания у визитов) трактуются как местное время этого пояса; в нём же определяется «сегодня». Отсутствующий tz, неизвестное имя пояса и значение Local — 400 VALIDATION_ERROR.
+	Tz ScheduleTimeZone `form:"tz" json:"tz"`
+
+	// XAppVersion Версия мобильного приложения в формате MAJOR.MINOR.PATCH; приложение отправляет её в каждом запросе. Используется только для диагностики (лог, тег Sentry): отсутствие или некорректное значение не приводят к ошибке и не меняют ответ.
+	XAppVersion *AppVersion `json:"X-App-Version,omitempty"`
+}
+
+// PostMedicationResumeParams defines parameters for PostMedicationResume.
+type PostMedicationResumeParams struct {
+	// Tz Часовой пояс клиента — имя IANA (например, Europe/Moscow). Обязателен: значения по умолчанию нет. Календарные даты и время суток запроса и записи (administered_date, next_date, administered_time, next_time у прививок; start_date, end_date, times этапов у лекарств; visit_date, visit_time и напоминания у визитов) трактуются как местное время этого пояса; в нём же определяется «сегодня». Отсутствующий tz, неизвестное имя пояса и значение Local — 400 VALIDATION_ERROR.
 	Tz ScheduleTimeZone `form:"tz" json:"tz"`
 
 	// XAppVersion Версия мобильного приложения в формате MAJOR.MINOR.PATCH; приложение отправляет её в каждом запросе. Используется только для диагностики (лог, тег Sentry): отсутствие или некорректное значение не приводят к ошибке и не меняют ответ.
@@ -3457,6 +3844,9 @@ type GetPetEventsParams struct {
 	// Tz Имя часового пояса IANA. Обязателен, если передан from или to, иначе — 400. Если передан без from/to, используется для distinct_days в available_filters; без tz distinct_days считается в UTC.
 	Tz *string `form:"tz,omitempty" json:"tz,omitempty"`
 
+	// MedicationId Только события, связанные с этим лекарством. Не uuid — 400.
+	MedicationId *openapi_types.UUID `form:"medication_id,omitempty" json:"medication_id,omitempty"`
+
 	// XAppVersion Версия мобильного приложения в формате MAJOR.MINOR.PATCH; приложение отправляет её в каждом запросе. Используется только для диагностики (лог, тег Sentry): отсутствие или некорректное значение не приводят к ошибке и не меняют ответ.
 	XAppVersion *AppVersion `json:"X-App-Version,omitempty"`
 }
@@ -3469,7 +3859,7 @@ type GetPetMedicationsParams struct {
 	// Offset Смещение для пагинации. По умолчанию 0.
 	Offset *int `form:"offset,omitempty" json:"offset,omitempty"`
 
-	// Tz Часовой пояс клиента — имя IANA (например, Europe/Moscow). Обязателен: значения по умолчанию нет. Календарные даты и время суток запроса/курса (administered_date, next_date, administered_time, next_time у прививок; start_date, end_date, times у курсов лекарств) трактуются как местное время этого пояса: связанные напоминания создаются/переносятся на соответствующий момент времени, next_dose вычисляется так же. Отсутствующий tz, неизвестное имя пояса и значение Local — 400 VALIDATION_ERROR.
+	// Tz Часовой пояс клиента — имя IANA (например, Europe/Moscow). Обязателен: значения по умолчанию нет. Календарные даты и время суток запроса и записи (administered_date, next_date, administered_time, next_time у прививок; start_date, end_date, times этапов у лекарств; visit_date, visit_time и напоминания у визитов) трактуются как местное время этого пояса; в нём же определяется «сегодня». Отсутствующий tz, неизвестное имя пояса и значение Local — 400 VALIDATION_ERROR.
 	Tz ScheduleTimeZone `form:"tz" json:"tz"`
 
 	// XAppVersion Версия мобильного приложения в формате MAJOR.MINOR.PATCH; приложение отправляет её в каждом запросе. Используется только для диагностики (лог, тег Sentry): отсутствие или некорректное значение не приводят к ошибке и не меняют ответ.
@@ -3478,7 +3868,7 @@ type GetPetMedicationsParams struct {
 
 // PostMedicationParams defines parameters for PostMedication.
 type PostMedicationParams struct {
-	// Tz Часовой пояс клиента — имя IANA (например, Europe/Moscow). Обязателен: значения по умолчанию нет. Календарные даты и время суток запроса/курса (administered_date, next_date, administered_time, next_time у прививок; start_date, end_date, times у курсов лекарств) трактуются как местное время этого пояса: связанные напоминания создаются/переносятся на соответствующий момент времени, next_dose вычисляется так же. Отсутствующий tz, неизвестное имя пояса и значение Local — 400 VALIDATION_ERROR.
+	// Tz Часовой пояс клиента — имя IANA (например, Europe/Moscow). Обязателен: значения по умолчанию нет. Календарные даты и время суток запроса и записи (administered_date, next_date, administered_time, next_time у прививок; start_date, end_date, times этапов у лекарств; visit_date, visit_time и напоминания у визитов) трактуются как местное время этого пояса; в нём же определяется «сегодня». Отсутствующий tz, неизвестное имя пояса и значение Local — 400 VALIDATION_ERROR.
 	Tz ScheduleTimeZone `form:"tz" json:"tz"`
 
 	// IdempotencyKey UUID v4, генерируется клиентом один раз при открытии формы создания; повторная отправка с тем же ключом возвращает ранее созданную запись (тот же ответ 201) вместо дубликата. Действует одинаково для POST /events, POST /pet и POST /pet/{id}/{vaccinations,diseases,vet-visits,allergies,medications}: у событий и сущностей ветпаспорта ключ уникален на пару (pet_id, Idempotency-Key), у питомца — на пару (пользователь, Idempotency-Key). Невалидный UUID v4 — 400 VALIDATION_ERROR.
@@ -3529,7 +3919,7 @@ type GetPetVaccinationsParams struct {
 
 // PostVaccinationParams defines parameters for PostVaccination.
 type PostVaccinationParams struct {
-	// Tz Часовой пояс клиента — имя IANA (например, Europe/Moscow). Обязателен: значения по умолчанию нет. Календарные даты и время суток запроса/курса (administered_date, next_date, administered_time, next_time у прививок; start_date, end_date, times у курсов лекарств) трактуются как местное время этого пояса: связанные напоминания создаются/переносятся на соответствующий момент времени, next_dose вычисляется так же. Отсутствующий tz, неизвестное имя пояса и значение Local — 400 VALIDATION_ERROR.
+	// Tz Часовой пояс клиента — имя IANA (например, Europe/Moscow). Обязателен: значения по умолчанию нет. Календарные даты и время суток запроса и записи (administered_date, next_date, administered_time, next_time у прививок; start_date, end_date, times этапов у лекарств; visit_date, visit_time и напоминания у визитов) трактуются как местное время этого пояса; в нём же определяется «сегодня». Отсутствующий tz, неизвестное имя пояса и значение Local — 400 VALIDATION_ERROR.
 	Tz ScheduleTimeZone `form:"tz" json:"tz"`
 
 	// IdempotencyKey UUID v4, генерируется клиентом один раз при открытии формы создания; повторная отправка с тем же ключом возвращает ранее созданную запись (тот же ответ 201) вместо дубликата. Действует одинаково для POST /events, POST /pet и POST /pet/{id}/{vaccinations,diseases,vet-visits,allergies,medications}: у событий и сущностей ветпаспорта ключ уникален на пару (pet_id, Idempotency-Key), у питомца — на пару (пользователь, Idempotency-Key). Невалидный UUID v4 — 400 VALIDATION_ERROR.
@@ -3553,9 +3943,18 @@ type GetPetVetVisitsParams struct {
 
 // PostVetVisitParams defines parameters for PostVetVisit.
 type PostVetVisitParams struct {
+	// Tz Часовой пояс клиента — имя IANA (например, Europe/Moscow). Обязателен: значения по умолчанию нет. Календарные даты и время суток запроса и записи (administered_date, next_date, administered_time, next_time у прививок; start_date, end_date, times этапов у лекарств; visit_date, visit_time и напоминания у визитов) трактуются как местное время этого пояса; в нём же определяется «сегодня». Отсутствующий tz, неизвестное имя пояса и значение Local — 400 VALIDATION_ERROR.
+	Tz ScheduleTimeZone `form:"tz" json:"tz"`
+
 	// IdempotencyKey UUID v4, генерируется клиентом один раз при открытии формы создания; повторная отправка с тем же ключом возвращает ранее созданную запись (тот же ответ 201) вместо дубликата. Действует одинаково для POST /events, POST /pet и POST /pet/{id}/{vaccinations,diseases,vet-visits,allergies,medications}: у событий и сущностей ветпаспорта ключ уникален на пару (pet_id, Idempotency-Key), у питомца — на пару (пользователь, Idempotency-Key). Невалидный UUID v4 — 400 VALIDATION_ERROR.
 	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
 
+	// XAppVersion Версия мобильного приложения в формате MAJOR.MINOR.PATCH; приложение отправляет её в каждом запросе. Используется только для диагностики (лог, тег Sentry): отсутствие или некорректное значение не приводят к ошибке и не меняют ответ.
+	XAppVersion *AppVersion `json:"X-App-Version,omitempty"`
+}
+
+// GetPetVetpassportFilesParams defines parameters for GetPetVetpassportFiles.
+type GetPetVetpassportFilesParams struct {
 	// XAppVersion Версия мобильного приложения в формате MAJOR.MINOR.PATCH; приложение отправляет её в каждом запросе. Используется только для диагностики (лог, тег Sentry): отсутствие или некорректное значение не приводят к ошибке и не меняют ответ.
 	XAppVersion *AppVersion `json:"X-App-Version,omitempty"`
 }
@@ -3586,7 +3985,7 @@ type PutProfileParams struct {
 
 // PostReminderPlanParams defines parameters for PostReminderPlan.
 type PostReminderPlanParams struct {
-	// Tz Часовой пояс клиента — имя IANA (например, Europe/Moscow). Обязателен: значения по умолчанию нет. Календарные даты и время суток запроса/курса (administered_date, next_date, administered_time, next_time у прививок; start_date, end_date, times у курсов лекарств) трактуются как местное время этого пояса: связанные напоминания создаются/переносятся на соответствующий момент времени, next_dose вычисляется так же. Отсутствующий tz, неизвестное имя пояса и значение Local — 400 VALIDATION_ERROR.
+	// Tz Часовой пояс клиента — имя IANA (например, Europe/Moscow). Обязателен: значения по умолчанию нет. Календарные даты и время суток запроса и записи (administered_date, next_date, administered_time, next_time у прививок; start_date, end_date, times этапов у лекарств; visit_date, visit_time и напоминания у визитов) трактуются как местное время этого пояса; в нём же определяется «сегодня». Отсутствующий tz, неизвестное имя пояса и значение Local — 400 VALIDATION_ERROR.
 	Tz ScheduleTimeZone `form:"tz" json:"tz"`
 
 	// XAppVersion Версия мобильного приложения в формате MAJOR.MINOR.PATCH; приложение отправляет её в каждом запросе. Используется только для диагностики (лог, тег Sentry): отсутствие или некорректное значение не приводят к ошибке и не меняют ответ.
@@ -3607,7 +4006,7 @@ type GetReminderPlanParams struct {
 
 // PatchReminderPlanParams defines parameters for PatchReminderPlan.
 type PatchReminderPlanParams struct {
-	// Tz Часовой пояс клиента — имя IANA (например, Europe/Moscow). Обязателен: значения по умолчанию нет. Календарные даты и время суток запроса/курса (administered_date, next_date, administered_time, next_time у прививок; start_date, end_date, times у курсов лекарств) трактуются как местное время этого пояса: связанные напоминания создаются/переносятся на соответствующий момент времени, next_dose вычисляется так же. Отсутствующий tz, неизвестное имя пояса и значение Local — 400 VALIDATION_ERROR.
+	// Tz Часовой пояс клиента — имя IANA (например, Europe/Moscow). Обязателен: значения по умолчанию нет. Календарные даты и время суток запроса и записи (administered_date, next_date, administered_time, next_time у прививок; start_date, end_date, times этапов у лекарств; visit_date, visit_time и напоминания у визитов) трактуются как местное время этого пояса; в нём же определяется «сегодня». Отсутствующий tz, неизвестное имя пояса и значение Local — 400 VALIDATION_ERROR.
 	Tz ScheduleTimeZone `form:"tz" json:"tz"`
 
 	// XAppVersion Версия мобильного приложения в формате MAJOR.MINOR.PATCH; приложение отправляет её в каждом запросе. Используется только для диагностики (лог, тег Sentry): отсутствие или некорректное значение не приводят к ошибке и не меняют ответ.
@@ -3655,7 +4054,7 @@ type PostReminderDetachParams struct {
 
 // PostVaccinationBulkParams defines parameters for PostVaccinationBulk.
 type PostVaccinationBulkParams struct {
-	// Tz Часовой пояс клиента — имя IANA (например, Europe/Moscow). Обязателен: значения по умолчанию нет. Календарные даты и время суток запроса/курса (administered_date, next_date, administered_time, next_time у прививок; start_date, end_date, times у курсов лекарств) трактуются как местное время этого пояса: связанные напоминания создаются/переносятся на соответствующий момент времени, next_dose вычисляется так же. Отсутствующий tz, неизвестное имя пояса и значение Local — 400 VALIDATION_ERROR.
+	// Tz Часовой пояс клиента — имя IANA (например, Europe/Moscow). Обязателен: значения по умолчанию нет. Календарные даты и время суток запроса и записи (administered_date, next_date, administered_time, next_time у прививок; start_date, end_date, times этапов у лекарств; visit_date, visit_time и напоминания у визитов) трактуются как местное время этого пояса; в нём же определяется «сегодня». Отсутствующий tz, неизвестное имя пояса и значение Local — 400 VALIDATION_ERROR.
 	Tz ScheduleTimeZone `form:"tz" json:"tz"`
 
 	// IdempotencyKey UUID v4, генерируется клиентом один раз при открытии формы создания; повторная отправка с тем же ключом возвращает ранее созданную запись (тот же ответ 201) вместо дубликата. Действует одинаково для POST /events, POST /pet и POST /pet/{id}/{vaccinations,diseases,vet-visits,allergies,medications}: у событий и сущностей ветпаспорта ключ уникален на пару (pet_id, Idempotency-Key), у питомца — на пару (пользователь, Idempotency-Key). Невалидный UUID v4 — 400 VALIDATION_ERROR.
@@ -3676,7 +4075,7 @@ type GetVaccinationParams struct {
 
 // PatchVaccinationParams defines parameters for PatchVaccination.
 type PatchVaccinationParams struct {
-	// Tz Часовой пояс клиента — имя IANA (например, Europe/Moscow). Обязателен: значения по умолчанию нет. Календарные даты и время суток запроса/курса (administered_date, next_date, administered_time, next_time у прививок; start_date, end_date, times у курсов лекарств) трактуются как местное время этого пояса: связанные напоминания создаются/переносятся на соответствующий момент времени, next_dose вычисляется так же. Отсутствующий tz, неизвестное имя пояса и значение Local — 400 VALIDATION_ERROR.
+	// Tz Часовой пояс клиента — имя IANA (например, Europe/Moscow). Обязателен: значения по умолчанию нет. Календарные даты и время суток запроса и записи (administered_date, next_date, administered_time, next_time у прививок; start_date, end_date, times этапов у лекарств; visit_date, visit_time и напоминания у визитов) трактуются как местное время этого пояса; в нём же определяется «сегодня». Отсутствующий tz, неизвестное имя пояса и значение Local — 400 VALIDATION_ERROR.
 	Tz ScheduleTimeZone `form:"tz" json:"tz"`
 
 	// XAppVersion Версия мобильного приложения в формате MAJOR.MINOR.PATCH; приложение отправляет её в каждом запросе. Используется только для диагностики (лог, тег Sentry): отсутствие или некорректное значение не приводят к ошибке и не меняют ответ.
@@ -3685,7 +4084,7 @@ type PatchVaccinationParams struct {
 
 // PostVaccinationCompleteParams defines parameters for PostVaccinationComplete.
 type PostVaccinationCompleteParams struct {
-	// Tz Часовой пояс клиента — имя IANA (например, Europe/Moscow). Обязателен: значения по умолчанию нет. Календарные даты и время суток запроса/курса (administered_date, next_date, administered_time, next_time у прививок; start_date, end_date, times у курсов лекарств) трактуются как местное время этого пояса: связанные напоминания создаются/переносятся на соответствующий момент времени, next_dose вычисляется так же. Отсутствующий tz, неизвестное имя пояса и значение Local — 400 VALIDATION_ERROR.
+	// Tz Часовой пояс клиента — имя IANA (например, Europe/Moscow). Обязателен: значения по умолчанию нет. Календарные даты и время суток запроса и записи (administered_date, next_date, administered_time, next_time у прививок; start_date, end_date, times этапов у лекарств; visit_date, visit_time и напоминания у визитов) трактуются как местное время этого пояса; в нём же определяется «сегодня». Отсутствующий tz, неизвестное имя пояса и значение Local — 400 VALIDATION_ERROR.
 	Tz ScheduleTimeZone `form:"tz" json:"tz"`
 
 	// XAppVersion Версия мобильного приложения в формате MAJOR.MINOR.PATCH; приложение отправляет её в каждом запросе. Используется только для диагностики (лог, тег Sentry): отсутствие или некорректное значение не приводят к ошибке и не меняют ответ.
@@ -3706,6 +4105,18 @@ type GetVetVisitParams struct {
 
 // PatchVetVisitParams defines parameters for PatchVetVisit.
 type PatchVetVisitParams struct {
+	// Tz Часовой пояс клиента — имя IANA (например, Europe/Moscow). Обязателен: значения по умолчанию нет. Календарные даты и время суток запроса и записи (administered_date, next_date, administered_time, next_time у прививок; start_date, end_date, times этапов у лекарств; visit_date, visit_time и напоминания у визитов) трактуются как местное время этого пояса; в нём же определяется «сегодня». Отсутствующий tz, неизвестное имя пояса и значение Local — 400 VALIDATION_ERROR.
+	Tz ScheduleTimeZone `form:"tz" json:"tz"`
+
+	// XAppVersion Версия мобильного приложения в формате MAJOR.MINOR.PATCH; приложение отправляет её в каждом запросе. Используется только для диагностики (лог, тег Sentry): отсутствие или некорректное значение не приводят к ошибке и не меняют ответ.
+	XAppVersion *AppVersion `json:"X-App-Version,omitempty"`
+}
+
+// PostVetVisitCompleteParams defines parameters for PostVetVisitComplete.
+type PostVetVisitCompleteParams struct {
+	// Tz Часовой пояс клиента — имя IANA (например, Europe/Moscow). Обязателен: значения по умолчанию нет. Календарные даты и время суток запроса и записи (administered_date, next_date, administered_time, next_time у прививок; start_date, end_date, times этапов у лекарств; visit_date, visit_time и напоминания у визитов) трактуются как местное время этого пояса; в нём же определяется «сегодня». Отсутствующий tz, неизвестное имя пояса и значение Local — 400 VALIDATION_ERROR.
+	Tz ScheduleTimeZone `form:"tz" json:"tz"`
+
 	// XAppVersion Версия мобильного приложения в формате MAJOR.MINOR.PATCH; приложение отправляет её в каждом запросе. Используется только для диагностики (лог, тег Sentry): отсутствие или некорректное значение не приводят к ошибке и не меняют ответ.
 	XAppVersion *AppVersion `json:"X-App-Version,omitempty"`
 }
@@ -3757,6 +4168,9 @@ type PostImportLocalDataJSONRequestBody = ImportLocalDataRequest
 
 // PatchMedicationJSONRequestBody defines body for PatchMedication for application/json ContentType.
 type PatchMedicationJSONRequestBody = UpdateMedicationRequest
+
+// PostMedicationFinishJSONRequestBody defines body for PostMedicationFinish for application/json ContentType.
+type PostMedicationFinishJSONRequestBody = FinishMedicationRequest
 
 // PostPetJSONRequestBody defines body for PostPet for application/json ContentType.
 type PostPetJSONRequestBody = GetPetProfileRequest

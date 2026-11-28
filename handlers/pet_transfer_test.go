@@ -353,7 +353,7 @@ func TestPetTransferPreview_Success(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows(pendingTransferColumns).AddRow(testTransferID, testPetID, otherTestUserID, expiresAt))
 	mock.ExpectQuery(`SELECT p\.id, p\.name, p\.gender, p\.species, p\.birth_date, p\.color, p\.sterilized`).
 		WithArgs(testPetID, otherTestUserID).
-		WillReturnRows(sqlmock.NewRows(petColumns).AddRow(testPetID, "Rex", "male", "dog", time.Date(2020, 5, 17, 0, 0, 0, 0, time.UTC), nil, false, nil, nil, nil, "Corgi", nil, nil, nil, nil, nil, nil, nil, nil, nil, "owner", false, testUserID, "Owner", nil))
+		WillReturnRows(sqlmock.NewRows(petColumns).AddRow(testPetID, "Rex", "male", "dog", time.Date(2020, 5, 17, 0, 0, 0, 0, time.UTC), nil, false, nil, nil, nil, "Corgi", nil, nil, nil, nil, nil, nil, nil, nil, "owner", false, testUserID, "Owner", nil))
 	expectNoWeightEvent(mock)
 	mock.ExpectQuery(`SELECT COALESCE\(NULLIF\(trim\(concat_ws\(' ', NULLIF\(trim\(opr\.last_name\)`).
 		WithArgs(otherTestUserID).
@@ -445,6 +445,8 @@ func TestPetTransferAccept_SuccessWithoutEvents(t *testing.T) {
 	mock.ExpectQuery(`SELECT e\.id, e\.deleted_at IS NOT NULL`).
 		WithArgs(testPetID).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "deleted", "other"}))
+	mock.ExpectExec(`UPDATE medication SET reminders_enabled = false WHERE pet_id = \$1`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(`DELETE FROM reminder_plan_pet WHERE pet_id = \$1 RETURNING plan_id`).
 		WithArgs(testPetID).
 		WillReturnRows(sqlmock.NewRows([]string{"plan_id"}))
@@ -476,7 +478,7 @@ func TestUpdatePetHandler_SoftDeleteCancelsTransfer(t *testing.T) {
 	mock := setupMockDB(t)
 	expectTokensValid(mock, testUserID)
 	mock.ExpectQuery(`SELECT p\.id, p\.name, p\.gender, p\.species, p\.birth_date, p\.color, p\.sterilized`).
-		WillReturnRows(sqlmock.NewRows(petColumns).AddRow(testPetID, "Rex", nil, "dog", nil, nil, false, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "owner", false, testUserID, "Owner", nil))
+		WillReturnRows(sqlmock.NewRows(petColumns).AddRow(testPetID, "Rex", nil, "dog", nil, nil, false, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "owner", false, testUserID, "Owner", nil))
 	expectNoWeightEvent(mock)
 	mock.ExpectBegin()
 	mock.ExpectExec(`UPDATE pet_transfer SET status = 'cancelled'`).

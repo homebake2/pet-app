@@ -18,20 +18,20 @@ const (
 	testOtherPet = "88888888-8888-8888-8888-888888888888"
 
 	ownedPetsQuery    = `SELECT p\.id, p\.name, p\.species, p\.deleted_at IS NOT NULL, p\.user_id::text,\s+CASE WHEN p\.user_id = \$2 THEN .owner. ELSE pa\.role END\s+FROM pet p`
-	eventByIDQuery    = `SELECT e.id, e.user_id, e.date_time, e.type, e.notes, e.value, e.has_time\s+FROM event e\s+WHERE e.id = \$1 AND e.deleted_at IS NULL`
-	eventForUserQuery = `SELECT e.id, e.user_id, e.date_time, e.type, e.notes, e.value, e.has_time\s+FROM event e\s+WHERE e.id = \$1 AND e.deleted_at IS NULL AND EXISTS`
+	eventByIDQuery    = `SELECT e.id, e.user_id, e.date_time, e.type, e.notes, e.value, e.has_time, e.medication_id\s+FROM event e\s+WHERE e.id = \$1 AND e.deleted_at IS NULL`
+	eventForUserQuery = `SELECT e.id, e.user_id, e.date_time, e.type, e.notes, e.value, e.has_time, e.medication_id\s+FROM event e\s+WHERE e.id = \$1 AND e.deleted_at IS NULL AND EXISTS`
 	// eventForDeleteQuery — чтение события для удаления: допускаются и события
 	// без видимых питомцев.
-	eventForDeleteQuery = `SELECT e.id, e.user_id, e.date_time, e.type, e.notes, e.value, e.has_time\s+FROM event e\s+WHERE e.id = \$1 AND e.deleted_at IS NULL AND \(`
-	eventIdempotencySQL = `SELECT e.id, e.user_id, e.date_time, e.type, e.notes, e.value, e.has_time\s+FROM event e\s+WHERE e.user_id = \$1 AND e.idempotency_key = \$2`
+	eventForDeleteQuery = `SELECT e.id, e.user_id, e.date_time, e.type, e.notes, e.value, e.has_time, e.medication_id\s+FROM event e\s+WHERE e.id = \$1 AND e.deleted_at IS NULL AND \(`
+	eventIdempotencySQL = `SELECT e.id, e.user_id, e.date_time, e.type, e.notes, e.value, e.has_time, e.medication_id\s+FROM event e\s+WHERE e.user_id = \$1 AND e.idempotency_key = \$2`
 	eventPetsSQL        = `SELECT link\.event_id, pet\.id, pet\.name, pet\.species\s+FROM event_pet link`
 	filesByOwnerSQL     = `SELECT id, owner_type, owner_id, user_id, object_key, content_type, filename, position, confirmed_at, created_at\s+FROM file\s+WHERE owner_type = \$1 AND owner_id = \$2 AND confirmed_at IS NOT NULL\s+ORDER BY position ASC`
 )
 
-var eventColumnNames = []string{"id", "user_id", "date_time", "type", "notes", "value", "has_time"}
+var eventColumnNames = []string{"id", "user_id", "date_time", "type", "notes", "value", "has_time", "medication_id"}
 
-// eventRows принимает строки события в сокращённом виде (без has_time) и
-// дополняет их признаком has_time = true.
+// eventRows принимает строки события в сокращённом виде (без has_time и
+// medication_id) и дополняет их: has_time = true, связи с лекарством нет.
 type eventRows struct{ *sqlmock.Rows }
 
 func newEventRows() eventRows {
@@ -39,8 +39,11 @@ func newEventRows() eventRows {
 }
 
 func (e eventRows) AddRow(values ...driver.Value) *sqlmock.Rows {
-	if len(values) == len(eventColumnNames)-1 {
+	if len(values) == len(eventColumnNames)-2 {
 		values = append(values, true)
+	}
+	if len(values) == len(eventColumnNames)-1 {
+		values = append(values, nil)
 	}
 	return e.Rows.AddRow(values...)
 }

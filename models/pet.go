@@ -82,6 +82,9 @@ type CreateEventRequest struct {
 	Type   string          `json:"type"`            // обязательный
 	Notes  *string         `json:"notes,omitempty"` // необязательный
 	Value  json.RawMessage `json:"value"`           // обязательный
+	// MedicationID — лекарство, с которым связано событие: факт приёма
+	// (type=medication) или покупка лекарства.
+	MedicationID *string `json:"medication_id,omitempty"`
 	// HasTime не принимается: POST /events создаёт только события со временем.
 	// Поле нужно, чтобы отличить его присутствие в теле (400).
 	HasTime *bool `json:"has_time,omitempty"`
@@ -97,9 +100,12 @@ type EventFields struct {
 	// DateOnly — событие без времени (has_time = false): Date — календарная
 	// дата YYYY-MM-DDT00:00:00Z.
 	DateOnly bool
+	// MedicationID — лекарство, с которым связано событие.
+	MedicationID uuid.NullUUID
 }
 
-// Fields возвращает общие поля запроса создания события.
+// Fields возвращает общие поля запроса создания события. Ссылку на лекарство
+// проставляет вызывающий код после проверки (см. handlers.resolveEventMedication).
 func (r CreateEventRequest) Fields() EventFields {
 	return EventFields{Date: r.Date, Type: r.Type, Notes: r.Notes, Value: r.Value}
 }
@@ -150,6 +156,9 @@ type EventResponse struct {
 	// Files — прикреплённые файлы события (фото и документы), в порядке
 	// position, не более 10 элементов (см. «Файлы события — Backend»).
 	Files []EventFileItem `json:"files"`
+	// MedicationID — лекарство, с которым связано событие; null, если связи
+	// нет.
+	MedicationID *string `json:"medication_id"`
 }
 
 // EventDB — строка event. Питомцы события хранятся в event_pet и читаются
@@ -162,8 +171,10 @@ type EventDB struct {
 	Notes  sql.NullString
 	Value  json.RawMessage
 	// HasTime — false у события без времени.
-	HasTime   bool
-	DeletedAt sql.NullTime
+	HasTime bool
+	// MedicationID — лекарство, с которым связано событие.
+	MedicationID uuid.NullUUID
+	DeletedAt    sql.NullTime
 }
 
 // knownSpeciesValues — закрытый набор значений species, распознаваемых для
@@ -263,10 +274,6 @@ type CreatePetRequest struct {
 	// поле питомца. При передаче сервер создаёт событие типа weight со
 	// значением amount=weight (см. «Вес питомца — Backend»).
 	Weight *float64 `json:"weight,omitempty"`
-	// BodyCondition — кондиция тела питомца (PetBodyConditionEnum), опционально
-	// (см. «Ведпаспорт — Backend»). Хранится как поле pet.body_condition.
-	BodyCondition *string `json:"body_condition,omitempty"`
-
 	// Профильные поля питомца по видам — все опциональны для любого species,
 	// применимость к группе вида — только клиентское правило видимости формы
 	// (см. «Профильные поля питомца по видам»).
@@ -304,6 +311,21 @@ type PetItem struct {
 	Access string `json:"access"`
 	// Owner — владелец питомца.
 	Owner PetOwnerRef `json:"owner"`
+	// Task — дело питомца для списка; отсутствует, когда дел нет.
+	Task *PetListTask `json:"task,omitempty"`
+}
+
+// PetListTaskHorizon — насколько вперёд список питомцев показывает ближайшее
+// напоминание.
+const PetListTaskHorizon = 7 * 24 * time.Hour
+
+// PetListTask — незавершённое напоминание в элементе ответа GET /pet.
+type PetListTask struct {
+	ReminderID  string          `json:"reminder_id"`
+	Type        string          `json:"type"`
+	Value       json.RawMessage `json:"value"`
+	RemindAt    string          `json:"remind_at"`
+	SourceTitle *string         `json:"source_title,omitempty"`
 }
 
 // PetOwnerRef — владелец питомца в ответах API: id (pet.user_id) и имя
@@ -378,10 +400,6 @@ type PetIdResponse struct {
 	// date_time события типа weight; null, если таких событий нет. Не
 	// хранится как отдельное поле питомца (см. «Вес питомца — Backend»).
 	Weight *float64 `json:"weight"`
-	// BodyCondition — кондиция тела питомца (PetBodyConditionEnum); null, если
-	// не задана (см. «Ведпаспорт — Backend»).
-	BodyCondition *string `json:"body_condition,omitempty"`
-
 	// Профильные поля питомца по видам; null, если не заданы (см. «Профильные
 	// поля питомца по видам»).
 	Microchipped     *bool    `json:"microchipped,omitempty"`
@@ -407,7 +425,6 @@ type PetIdDB struct {
 	DeletedAt        sql.NullTime
 	Breed            sql.NullString
 	BreedCustom      sql.NullString
-	BodyCondition    sql.NullString
 	Microchipped     sql.NullBool
 	MicrochipNumber  sql.NullString
 	Ringed           sql.NullBool
@@ -440,16 +457,10 @@ type UpdatePetRequest struct {
 	// создаётся. Очистки веса через этот эндпоинт нет — только передача
 	// нового числа создаёт новое событие weight (см. «Вес питомца — Backend»).
 	Weight *float64 `json:"weight,omitempty"`
-	// BodyCondition — кондиция тела питомца (PetBodyConditionEnum), nullable:
-	// передача пустой строки "" очищает поле (то же соглашение, что и у
-	// UpdateEventRequest.Notes), передача значения — обновляет его.
-	BodyCondition *string `json:"body_condition,omitempty"`
-
 	// Профильные поля питомца по видам (см. «Профильные поля питомца по
 	// видам», «Редактирование питомца — Backend»). Булевы поля — обычные
 	// *bool (отсутствие ключа не меняет значение). Строковые поля
-	// (MicrochipNumber, RingNumber) следуют соглашению BodyCondition: пустая
-	// строка "" очищает поле.
+	// (MicrochipNumber, RingNumber) очищаются пустой строкой "".
 	Microchipped    *bool   `json:"microchipped,omitempty"`
 	MicrochipNumber *string `json:"microchip_number,omitempty"`
 	Ringed          *bool   `json:"ringed,omitempty"`
@@ -458,9 +469,8 @@ type UpdatePetRequest struct {
 
 	// WaterType, EnclosureVolumeL, GroupSize — nullable enum/числовые поля,
 	// где "отсутствие ключа" и "явный null" должны различаться (отсутствие
-	// ключа не меняет значение, явный null очищает поле) — в отличие от
-	// BodyCondition, тип не позволяет использовать пустую строку как признак
-	// очистки. Значение по этим полям заполняется при декодировании тела
+	// ключа не меняет значение, явный null очищает поле) — тип не позволяет
+	// использовать пустую строку как признак очистки. Значение по этим полям заполняется при декодировании тела
 	// запроса как обычно (nil как для absent, так и для null); отдельно, до
 	// вызова database.UpdatePet, обработчик (см. handlers.UpdatePetHandler)
 	// разбирает тело запроса как map[string]json.RawMessage и заполняет

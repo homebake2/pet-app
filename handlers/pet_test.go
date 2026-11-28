@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -29,7 +30,7 @@ func petRequest(t *testing.T, method, path string, body any, authed bool) *http.
 
 var petColumns = []string{
 	"id", "name", "gender", "species", "birth_date", "color",
-	"sterilized", "habitation", "notes", "deleted_at", "breed", "body_condition",
+	"sterilized", "habitation", "notes", "deleted_at", "breed",
 	"microchipped", "microchip_number", "ringed", "ring_number",
 	"uv_lamp_required", "water_type", "enclosure_volume_l", "group_size", "access", "shared", "owner_id", "owner_name", "breed_custom",
 }
@@ -46,6 +47,10 @@ const (
 
 // expectNoPetPhoto mocks the file-table lookup that GetPetHandler performs to
 // fill photos/photo_url, reporting no confirmed photo.
+const petTasksSQL = `FROM unnest\(\$2::uuid\[\]\) AS pets\(pet_id\)\s+CROSS JOIN LATERAL`
+
+var petTaskColumns = []string{"pet_id", "id", "type", "value", "remind_at", "source_title"}
+
 func expectNoPetPhoto(mock sqlmock.Sqlmock) {
 	mock.ExpectQuery(petPhotosSQL).WillReturnRows(sqlmock.NewRows(fileColumns))
 }
@@ -54,6 +59,12 @@ func expectNoPetPhoto(mock sqlmock.Sqlmock) {
 // performs for the pet list, reporting no confirmed photos for any pet.
 func expectNoPetPhotos(mock sqlmock.Sqlmock) {
 	mock.ExpectQuery(firstPetPhotosSQL).WillReturnRows(sqlmock.NewRows(fileColumns))
+}
+
+// expectNoPetTasks mocks the batched lookup of the pet list tasks, reporting
+// no pending reminders for any pet.
+func expectNoPetTasks(mock sqlmock.Sqlmock) {
+	mock.ExpectQuery(petTasksSQL).WillReturnRows(sqlmock.NewRows(petTaskColumns))
 }
 
 // expectNoWeightEvent mocks the database.GetLatestPetWeight lookup that
@@ -246,7 +257,7 @@ func TestCreatePetHandler_IdempotencyKeyReplaysExistingPet(t *testing.T) {
 		WithArgs(testUserID, idempotencyKey).
 		WillReturnRows(sqlmock.NewRows([]string{"pet_id"}).AddRow(testPetID))
 	mock.ExpectQuery(`SELECT p\.id, p\.name, p\.gender, p\.species, p\.birth_date, p\.color, p\.sterilized`).
-		WillReturnRows(sqlmock.NewRows(petColumns).AddRow(testPetID, "Rex", nil, "dog", nil, nil, false, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "owner", false, testUserID, "Owner", nil))
+		WillReturnRows(sqlmock.NewRows(petColumns).AddRow(testPetID, "Rex", nil, "dog", nil, nil, false, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "owner", false, testUserID, "Owner", nil))
 	expectNoWeightEvent(mock)
 
 	w := httptest.NewRecorder()
@@ -264,7 +275,7 @@ func TestCreatePetHandler_Success(t *testing.T) {
 	mock.ExpectQuery(`INSERT INTO pet`).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(testPetID))
 	mock.ExpectQuery(`SELECT p\.id, p\.name, p\.gender, p\.species, p\.birth_date, p\.color, p\.sterilized`).
-		WillReturnRows(sqlmock.NewRows(petColumns).AddRow(testPetID, "Rex", nil, "dog", nil, nil, false, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "owner", false, testUserID, "Owner", nil))
+		WillReturnRows(sqlmock.NewRows(petColumns).AddRow(testPetID, "Rex", nil, "dog", nil, nil, false, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "owner", false, testUserID, "Owner", nil))
 	expectNoWeightEvent(mock)
 
 	w := httptest.NewRecorder()
@@ -302,7 +313,7 @@ func TestCreatePetHandler_WithWeight_CreatesWeightEvent(t *testing.T) {
 	mock.ExpectExec(`INSERT INTO event_pet`).WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
 	mock.ExpectQuery(`SELECT p\.id, p\.name, p\.gender, p\.species, p\.birth_date, p\.color, p\.sterilized`).
-		WillReturnRows(sqlmock.NewRows(petColumns).AddRow(testPetID, "Rex", nil, "dog", nil, nil, false, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "owner", false, testUserID, "Owner", nil))
+		WillReturnRows(sqlmock.NewRows(petColumns).AddRow(testPetID, "Rex", nil, "dog", nil, nil, false, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "owner", false, testUserID, "Owner", nil))
 	expectWeightEvent(mock, 5.5)
 
 	weight := 5.5
@@ -332,7 +343,7 @@ func TestCreatePetHandler_WeightEventInsertFailureDoesNotFailCreate(t *testing.T
 		WillReturnError(assertError)
 	mock.ExpectRollback()
 	mock.ExpectQuery(`SELECT p\.id, p\.name, p\.gender, p\.species, p\.birth_date, p\.color, p\.sterilized`).
-		WillReturnRows(sqlmock.NewRows(petColumns).AddRow(testPetID, "Rex", nil, "dog", nil, nil, false, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "owner", false, testUserID, "Owner", nil))
+		WillReturnRows(sqlmock.NewRows(petColumns).AddRow(testPetID, "Rex", nil, "dog", nil, nil, false, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "owner", false, testUserID, "Owner", nil))
 	expectNoWeightEvent(mock)
 
 	weight := 5.5
@@ -353,6 +364,7 @@ func TestGetAllPetHandler_WithoutLanguageCode(t *testing.T) {
 	mock.ExpectQuery(`FROM pet_access_notice`).WillReturnRows(sqlmock.NewRows(accessNoticeColumns))
 	expectOwnerNames(mock, map[string]string{testUserID: "Owner"})
 	expectNoPetPhotos(mock)
+	expectNoPetTasks(mock)
 
 	w := httptest.NewRecorder()
 	r := petRequest(t, http.MethodGet, "/pet", nil, true)
@@ -371,6 +383,7 @@ func TestGetAllPetHandler_Success(t *testing.T) {
 	mock.ExpectQuery(`FROM pet_access_notice`).WillReturnRows(sqlmock.NewRows(accessNoticeColumns))
 	expectOwnerNames(mock, map[string]string{testUserID: "Owner"})
 	expectNoPetPhotos(mock)
+	expectNoPetTasks(mock)
 
 	w := httptest.NewRecorder()
 	r := petRequest(t, http.MethodGet, "/pet", nil, true)
@@ -404,6 +417,7 @@ func TestGetAllPetHandler_WithPhoto(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows(fileColumns).AddRow(
 			fileID, "pet_photo", testPetID, testUserID, "pet_photo/"+testPetID+"/"+fileID, "image/jpeg", nil, 0, time.Now(), time.Now(),
 		))
+	expectNoPetTasks(mock)
 
 	w := httptest.NewRecorder()
 	r := petRequest(t, http.MethodGet, "/pet", nil, true)
@@ -458,7 +472,7 @@ func TestGetPetHandler_Success(t *testing.T) {
 	mock := setupMockDB(t)
 	expectTokensValid(mock, testUserID)
 	mock.ExpectQuery(`SELECT p\.id, p\.name, p\.gender, p\.species, p\.birth_date, p\.color, p\.sterilized`).
-		WillReturnRows(sqlmock.NewRows(petColumns).AddRow(testPetID, "Rex", "male", "dog", nil, nil, true, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "owner", false, testUserID, "Owner", nil))
+		WillReturnRows(sqlmock.NewRows(petColumns).AddRow(testPetID, "Rex", "male", "dog", nil, nil, true, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "owner", false, testUserID, "Owner", nil))
 	expectNoWeightEvent(mock)
 	expectNoPetPhoto(mock)
 
@@ -484,7 +498,7 @@ func TestGetPetHandler_WithPhotos(t *testing.T) {
 	setupFakeStorage(t)
 	expectTokensValid(mock, testUserID)
 	mock.ExpectQuery(`SELECT p\.id, p\.name, p\.gender, p\.species, p\.birth_date, p\.color, p\.sterilized`).
-		WillReturnRows(sqlmock.NewRows(petColumns).AddRow(testPetID, "Rex", "male", "dog", nil, nil, true, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "owner", false, testUserID, "Owner", nil))
+		WillReturnRows(sqlmock.NewRows(petColumns).AddRow(testPetID, "Rex", "male", "dog", nil, nil, true, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "owner", false, testUserID, "Owner", nil))
 	expectNoWeightEvent(mock)
 	ids := []string{
 		"55555555-5555-5555-5555-555555555551",
@@ -524,7 +538,7 @@ func TestGetPetHandler_WithPhoto(t *testing.T) {
 	setupFakeStorage(t)
 	expectTokensValid(mock, testUserID)
 	mock.ExpectQuery(`SELECT p\.id, p\.name, p\.gender, p\.species, p\.birth_date, p\.color, p\.sterilized`).
-		WillReturnRows(sqlmock.NewRows(petColumns).AddRow(testPetID, "Rex", "male", "dog", nil, nil, true, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "owner", false, testUserID, "Owner", nil))
+		WillReturnRows(sqlmock.NewRows(petColumns).AddRow(testPetID, "Rex", "male", "dog", nil, nil, true, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "owner", false, testUserID, "Owner", nil))
 	expectNoWeightEvent(mock)
 	fileID := "55555555-5555-5555-5555-555555555555"
 	mock.ExpectQuery(petPhotosSQL).
@@ -555,7 +569,7 @@ func TestGetPetHandler_WithWeight(t *testing.T) {
 	mock := setupMockDB(t)
 	expectTokensValid(mock, testUserID)
 	mock.ExpectQuery(`SELECT p\.id, p\.name, p\.gender, p\.species, p\.birth_date, p\.color, p\.sterilized`).
-		WillReturnRows(sqlmock.NewRows(petColumns).AddRow(testPetID, "Rex", "male", "dog", nil, nil, true, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "owner", false, testUserID, "Owner", nil))
+		WillReturnRows(sqlmock.NewRows(petColumns).AddRow(testPetID, "Rex", "male", "dog", nil, nil, true, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "owner", false, testUserID, "Owner", nil))
 	expectWeightEvent(mock, 12.3)
 	expectNoPetPhoto(mock)
 
@@ -575,7 +589,7 @@ func TestUpdatePetHandler_EmptyNameRejected(t *testing.T) {
 	mock := setupMockDB(t)
 	expectTokensValid(mock, testUserID)
 	mock.ExpectQuery(`SELECT p\.id, p\.name, p\.gender, p\.species, p\.birth_date, p\.color, p\.sterilized`).
-		WillReturnRows(sqlmock.NewRows(petColumns).AddRow(testPetID, "Rex", nil, "dog", nil, nil, false, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "owner", false, testUserID, "Owner", nil))
+		WillReturnRows(sqlmock.NewRows(petColumns).AddRow(testPetID, "Rex", nil, "dog", nil, nil, false, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "owner", false, testUserID, "Owner", nil))
 	expectNoWeightEvent(mock)
 
 	empty := ""
@@ -590,7 +604,7 @@ func TestUpdatePetHandler_NameTooLongRejected(t *testing.T) {
 	mock := setupMockDB(t)
 	expectTokensValid(mock, testUserID)
 	mock.ExpectQuery(`SELECT p\.id, p\.name, p\.gender, p\.species, p\.birth_date, p\.color, p\.sterilized`).
-		WillReturnRows(sqlmock.NewRows(petColumns).AddRow(testPetID, "Rex", nil, "dog", nil, nil, false, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "owner", false, testUserID, "Owner", nil))
+		WillReturnRows(sqlmock.NewRows(petColumns).AddRow(testPetID, "Rex", nil, "dog", nil, nil, false, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "owner", false, testUserID, "Owner", nil))
 	expectNoWeightEvent(mock)
 
 	longName := strings.Repeat("a", 101)
@@ -605,7 +619,7 @@ func TestUpdatePetHandler_NotesTooLongRejected(t *testing.T) {
 	mock := setupMockDB(t)
 	expectTokensValid(mock, testUserID)
 	mock.ExpectQuery(`SELECT p\.id, p\.name, p\.gender, p\.species, p\.birth_date, p\.color, p\.sterilized`).
-		WillReturnRows(sqlmock.NewRows(petColumns).AddRow(testPetID, "Rex", nil, "dog", nil, nil, false, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "owner", false, testUserID, "Owner", nil))
+		WillReturnRows(sqlmock.NewRows(petColumns).AddRow(testPetID, "Rex", nil, "dog", nil, nil, false, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "owner", false, testUserID, "Owner", nil))
 	expectNoWeightEvent(mock)
 
 	longNotes := strings.Repeat("a", 1001)
@@ -620,7 +634,7 @@ func TestUpdatePetHandler_BirthDateTooOldRejected(t *testing.T) {
 	mock := setupMockDB(t)
 	expectTokensValid(mock, testUserID)
 	mock.ExpectQuery(`SELECT p\.id, p\.name, p\.gender, p\.species, p\.birth_date, p\.color, p\.sterilized`).
-		WillReturnRows(sqlmock.NewRows(petColumns).AddRow(testPetID, "Rex", nil, "dog", nil, nil, false, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "owner", false, testUserID, "Owner", nil))
+		WillReturnRows(sqlmock.NewRows(petColumns).AddRow(testPetID, "Rex", nil, "dog", nil, nil, false, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "owner", false, testUserID, "Owner", nil))
 	expectNoWeightEvent(mock)
 
 	tooOld := "1400-01-01"
@@ -635,7 +649,7 @@ func TestUpdatePetHandler_PartialUpdate(t *testing.T) {
 	mock := setupMockDB(t)
 	expectTokensValid(mock, testUserID)
 	mock.ExpectQuery(`SELECT p\.id, p\.name, p\.gender, p\.species, p\.birth_date, p\.color, p\.sterilized`).
-		WillReturnRows(sqlmock.NewRows(petColumns).AddRow(testPetID, "Rex", nil, "dog", nil, nil, false, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "owner", false, testUserID, "Owner", nil))
+		WillReturnRows(sqlmock.NewRows(petColumns).AddRow(testPetID, "Rex", nil, "dog", nil, nil, false, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "owner", false, testUserID, "Owner", nil))
 	expectNoWeightEvent(mock)
 	mock.ExpectExec(`UPDATE pet SET`).WillReturnResult(sqlmock.NewResult(0, 1))
 
@@ -667,7 +681,7 @@ func TestUpdatePetHandler_Success(t *testing.T) {
 	mock := setupMockDB(t)
 	expectTokensValid(mock, testUserID)
 	mock.ExpectQuery(`SELECT p\.id, p\.name, p\.gender, p\.species, p\.birth_date, p\.color, p\.sterilized`).
-		WillReturnRows(sqlmock.NewRows(petColumns).AddRow(testPetID, "Rex", nil, "dog", nil, nil, false, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "owner", false, testUserID, "Owner", nil))
+		WillReturnRows(sqlmock.NewRows(petColumns).AddRow(testPetID, "Rex", nil, "dog", nil, nil, false, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "owner", false, testUserID, "Owner", nil))
 	expectNoWeightEvent(mock)
 	mock.ExpectExec(`UPDATE pet SET`).WillReturnResult(sqlmock.NewResult(0, 1))
 
@@ -685,7 +699,7 @@ func TestUpdatePetHandler_InvalidWeightRejected(t *testing.T) {
 	mock := setupMockDB(t)
 	expectTokensValid(mock, testUserID)
 	mock.ExpectQuery(`SELECT p\.id, p\.name, p\.gender, p\.species, p\.birth_date, p\.color, p\.sterilized`).
-		WillReturnRows(sqlmock.NewRows(petColumns).AddRow(testPetID, "Rex", nil, "dog", nil, nil, false, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "owner", false, testUserID, "Owner", nil))
+		WillReturnRows(sqlmock.NewRows(petColumns).AddRow(testPetID, "Rex", nil, "dog", nil, nil, false, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "owner", false, testUserID, "Owner", nil))
 	expectNoWeightEvent(mock)
 
 	badWeight := 0.0
@@ -700,7 +714,7 @@ func TestUpdatePetHandler_InvalidGroupSizeRejected(t *testing.T) {
 	mock := setupMockDB(t)
 	expectTokensValid(mock, testUserID)
 	mock.ExpectQuery(`SELECT p\.id, p\.name, p\.gender, p\.species, p\.birth_date, p\.color, p\.sterilized`).
-		WillReturnRows(sqlmock.NewRows(petColumns).AddRow(testPetID, "Rex", nil, "dog", nil, nil, false, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "owner", false, testUserID, "Owner", nil))
+		WillReturnRows(sqlmock.NewRows(petColumns).AddRow(testPetID, "Rex", nil, "dog", nil, nil, false, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "owner", false, testUserID, "Owner", nil))
 	expectNoWeightEvent(mock)
 
 	tooFew := 0
@@ -721,7 +735,7 @@ func TestUpdatePetHandler_ExplicitNullClearsWaterType(t *testing.T) {
 	mock := setupMockDB(t)
 	expectTokensValid(mock, testUserID)
 	mock.ExpectQuery(`SELECT p\.id, p\.name, p\.gender, p\.species, p\.birth_date, p\.color, p\.sterilized`).
-		WillReturnRows(sqlmock.NewRows(petColumns).AddRow(testPetID, "Rex", nil, "dog", nil, nil, false, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "freshwater", nil, nil, "owner", false, testUserID, "Owner", nil))
+		WillReturnRows(sqlmock.NewRows(petColumns).AddRow(testPetID, "Rex", nil, "dog", nil, nil, false, nil, nil, nil, nil, nil, nil, nil, nil, nil, "freshwater", nil, nil, "owner", false, testUserID, "Owner", nil))
 	expectNoWeightEvent(mock)
 	mock.ExpectExec(`UPDATE pet SET water_type = \$1`).WillReturnResult(sqlmock.NewResult(0, 1))
 
@@ -740,7 +754,7 @@ func TestUpdatePetHandler_AbsentWaterTypeDoesNotChangeIt(t *testing.T) {
 	mock := setupMockDB(t)
 	expectTokensValid(mock, testUserID)
 	mock.ExpectQuery(`SELECT p\.id, p\.name, p\.gender, p\.species, p\.birth_date, p\.color, p\.sterilized`).
-		WillReturnRows(sqlmock.NewRows(petColumns).AddRow(testPetID, "Rex", nil, "dog", nil, nil, false, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "freshwater", nil, nil, "owner", false, testUserID, "Owner", nil))
+		WillReturnRows(sqlmock.NewRows(petColumns).AddRow(testPetID, "Rex", nil, "dog", nil, nil, false, nil, nil, nil, nil, nil, nil, nil, nil, nil, "freshwater", nil, nil, "owner", false, testUserID, "Owner", nil))
 	expectNoWeightEvent(mock)
 	mock.ExpectExec(`UPDATE pet SET notes = \$1\s+WHERE`).WillReturnResult(sqlmock.NewResult(0, 1))
 
@@ -759,7 +773,7 @@ func TestUpdatePetHandler_WithWeight_CreatesWeightEvent(t *testing.T) {
 	mock := setupMockDB(t)
 	expectTokensValid(mock, testUserID)
 	mock.ExpectQuery(`SELECT p\.id, p\.name, p\.gender, p\.species, p\.birth_date, p\.color, p\.sterilized`).
-		WillReturnRows(sqlmock.NewRows(petColumns).AddRow(testPetID, "Rex", nil, "dog", nil, nil, false, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "owner", false, testUserID, "Owner", nil))
+		WillReturnRows(sqlmock.NewRows(petColumns).AddRow(testPetID, "Rex", nil, "dog", nil, nil, false, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "owner", false, testUserID, "Owner", nil))
 	expectNoWeightEvent(mock)
 	mock.ExpectExec(`UPDATE pet SET`).WillReturnResult(sqlmock.NewResult(0, 1))
 	eventID := "44444444-4444-4444-4444-444444444444"
@@ -786,7 +800,7 @@ func TestUpdatePetHandler_OmittedAndNullWeightAreEquivalent(t *testing.T) {
 	mock := setupMockDB(t)
 	expectTokensValid(mock, testUserID)
 	mock.ExpectQuery(`SELECT p\.id, p\.name, p\.gender, p\.species, p\.birth_date, p\.color, p\.sterilized`).
-		WillReturnRows(sqlmock.NewRows(petColumns).AddRow(testPetID, "Rex", nil, "dog", nil, nil, false, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "owner", false, testUserID, "Owner", nil))
+		WillReturnRows(sqlmock.NewRows(petColumns).AddRow(testPetID, "Rex", nil, "dog", nil, nil, false, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "owner", false, testUserID, "Owner", nil))
 	expectNoWeightEvent(mock)
 	mock.ExpectExec(`UPDATE pet SET`).WillReturnResult(sqlmock.NewResult(0, 1))
 
@@ -827,6 +841,9 @@ func TestDeletePetHandler_Success(t *testing.T) {
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(`UPDATE pet\s+SET deleted_at`).WillReturnResult(sqlmock.NewResult(0, 1))
 	expectEndPetAccessOnDelete(mock)
+	mock.ExpectExec(`UPDATE medication SET reminders_enabled = false WHERE pet_id = \$1`).
+		WithArgs(uuid.MustParse(testPetID)).
+		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(`DELETE FROM reminder_plan_pet WHERE pet_id = \$1 RETURNING plan_id`).
 		WillReturnRows(sqlmock.NewRows([]string{"plan_id"}).AddRow("66666666-6666-4666-8666-666666666666"))
 	mock.ExpectQuery(`SELECT p\.id FROM reminder_plan p\s+WHERE p\.id = ANY\(\$1\)\s+AND NOT EXISTS`).
@@ -854,7 +871,7 @@ func TestPetByIDHandler_RoutesToEvents(t *testing.T) {
 	mock := setupMockDB(t)
 	expectTokensValid(mock, testUserID)
 	expectPetRole(mock, "owner")
-	mock.ExpectQuery(`SELECT e\.id, e\.user_id, e\.date_time, e\.type, e\.notes, e\.value, e\.has_time\s+FROM event e\s+JOIN event_pet ep ON ep\.event_id = e\.id\s+WHERE ep\.pet_id = \$1\s+AND e\.deleted_at IS NULL[\s\S]*ORDER BY e\.date_time DESC[\s\S]*LIMIT \$3 OFFSET \$4`).
+	mock.ExpectQuery(`SELECT e\.id, e\.user_id, e\.date_time, e\.type, e\.notes, e\.value, e\.has_time, e\.medication_id\s+FROM event e\s+JOIN event_pet ep ON ep\.event_id = e\.id\s+WHERE ep\.pet_id = \$1\s+AND e\.deleted_at IS NULL[\s\S]*ORDER BY e\.date_time DESC[\s\S]*LIMIT \$3 OFFSET \$4`).
 		WillReturnRows(newEventRows().Rows)
 	mock.ExpectQuery(`SELECT COUNT\(\*\)\s+FROM event e\s+JOIN event_pet ep ON ep\.event_id = e\.id\s+WHERE ep\.pet_id = \$1\s+AND e\.deleted_at IS NULL`).
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
@@ -918,7 +935,7 @@ func TestGetPetEventsHandler_PaginationDefaults(t *testing.T) {
 	mock := setupMockDB(t)
 	expectTokensValid(mock, testUserID)
 	expectPetRole(mock, "owner")
-	mock.ExpectQuery(`SELECT e\.id, e\.user_id, e\.date_time, e\.type, e\.notes, e\.value, e\.has_time\s+FROM event e\s+JOIN event_pet ep ON ep\.event_id = e\.id\s+WHERE ep\.pet_id = \$1\s+AND e\.deleted_at IS NULL[\s\S]*ORDER BY e\.date_time DESC[\s\S]*LIMIT \$3 OFFSET \$4`).
+	mock.ExpectQuery(`SELECT e\.id, e\.user_id, e\.date_time, e\.type, e\.notes, e\.value, e\.has_time, e\.medication_id\s+FROM event e\s+JOIN event_pet ep ON ep\.event_id = e\.id\s+WHERE ep\.pet_id = \$1\s+AND e\.deleted_at IS NULL[\s\S]*ORDER BY e\.date_time DESC[\s\S]*LIMIT \$3 OFFSET \$4`).
 		WithArgs(sqlmock.AnyArg(), testUserID, 50, 0).
 		WillReturnRows(newEventRows().Rows)
 	mock.ExpectQuery(`SELECT COUNT\(\*\)\s+FROM event e\s+JOIN event_pet ep ON ep\.event_id = e\.id\s+WHERE ep\.pet_id = \$1\s+AND e\.deleted_at IS NULL`).
@@ -938,7 +955,7 @@ func TestGetPetEventsHandler_LimitClampedTo200(t *testing.T) {
 	mock := setupMockDB(t)
 	expectTokensValid(mock, testUserID)
 	expectPetRole(mock, "owner")
-	mock.ExpectQuery(`SELECT e\.id, e\.user_id, e\.date_time, e\.type, e\.notes, e\.value, e\.has_time\s+FROM event e\s+JOIN event_pet ep ON ep\.event_id = e\.id\s+WHERE ep\.pet_id = \$1\s+AND e\.deleted_at IS NULL[\s\S]*ORDER BY e\.date_time DESC[\s\S]*LIMIT \$3 OFFSET \$4`).
+	mock.ExpectQuery(`SELECT e\.id, e\.user_id, e\.date_time, e\.type, e\.notes, e\.value, e\.has_time, e\.medication_id\s+FROM event e\s+JOIN event_pet ep ON ep\.event_id = e\.id\s+WHERE ep\.pet_id = \$1\s+AND e\.deleted_at IS NULL[\s\S]*ORDER BY e\.date_time DESC[\s\S]*LIMIT \$3 OFFSET \$4`).
 		WithArgs(sqlmock.AnyArg(), testUserID, 200, 5).
 		WillReturnRows(newEventRows().Rows)
 	mock.ExpectQuery(`SELECT COUNT\(\*\)\s+FROM event e\s+JOIN event_pet ep ON ep\.event_id = e\.id\s+WHERE ep\.pet_id = \$1\s+AND e\.deleted_at IS NULL`).
@@ -981,7 +998,7 @@ func TestGetPetEventsHandler_SearchFiltersAndReturnsTotal(t *testing.T) {
 	mock := setupMockDB(t)
 	expectTokensValid(mock, testUserID)
 	expectPetRole(mock, "owner")
-	mock.ExpectQuery(`(?s)SELECT e\.id, e\.user_id, e\.date_time, e\.type, e\.notes, e\.value, e\.has_time\s+FROM event e\s+JOIN event_pet ep ON ep\.event_id = e\.id\s+WHERE ep\.pet_id = \$1\s+AND e\.deleted_at IS NULL[\s\S]*AND \(\s*e\.notes ILIKE \$5.*e\.value ->> 'label' ILIKE \$5.*e\.value ->> 'name' ILIKE \$5.*\)[\s\S]*ORDER BY e\.date_time DESC.*LIMIT \$3 OFFSET \$4`).
+	mock.ExpectQuery(`(?s)SELECT e\.id, e\.user_id, e\.date_time, e\.type, e\.notes, e\.value, e\.has_time, e\.medication_id\s+FROM event e\s+JOIN event_pet ep ON ep\.event_id = e\.id\s+WHERE ep\.pet_id = \$1\s+AND e\.deleted_at IS NULL[\s\S]*AND \(\s*e\.notes ILIKE \$5.*e\.value ->> 'label' ILIKE \$5.*e\.value ->> 'name' ILIKE \$5.*\)[\s\S]*ORDER BY e\.date_time DESC.*LIMIT \$3 OFFSET \$4`).
 		WithArgs(sqlmock.AnyArg(), testUserID, 50, 0, "%вакцина%").
 		WillReturnRows(newEventRows().
 			AddRow(testEventID, testUserID, time.Now(), "other", sql.NullString{String: "вакцина от бешенства", Valid: true}, []byte(`{"label":"вакцина"}`)))
@@ -1013,7 +1030,7 @@ func TestGetPetEventsHandler_EmptySearchOmitsFilter(t *testing.T) {
 	mock := setupMockDB(t)
 	expectTokensValid(mock, testUserID)
 	expectPetRole(mock, "owner")
-	mock.ExpectQuery(`SELECT e\.id, e\.user_id, e\.date_time, e\.type, e\.notes, e\.value, e\.has_time\s+FROM event e\s+JOIN event_pet ep ON ep\.event_id = e\.id\s+WHERE ep\.pet_id = \$1\s+AND e\.deleted_at IS NULL[\s\S]*ORDER BY e\.date_time DESC[\s\S]*LIMIT \$3 OFFSET \$4`).
+	mock.ExpectQuery(`SELECT e\.id, e\.user_id, e\.date_time, e\.type, e\.notes, e\.value, e\.has_time, e\.medication_id\s+FROM event e\s+JOIN event_pet ep ON ep\.event_id = e\.id\s+WHERE ep\.pet_id = \$1\s+AND e\.deleted_at IS NULL[\s\S]*ORDER BY e\.date_time DESC[\s\S]*LIMIT \$3 OFFSET \$4`).
 		WithArgs(sqlmock.AnyArg(), testUserID, 50, 0).
 		WillReturnRows(newEventRows().Rows)
 	mock.ExpectQuery(`SELECT COUNT\(\*\)\s+FROM event e\s+JOIN event_pet ep ON ep\.event_id = e\.id\s+WHERE ep\.pet_id = \$1\s+AND e\.deleted_at IS NULL`).
@@ -1167,4 +1184,37 @@ func TestParsePetEventsFilter_Variants(t *testing.T) {
 	require.True(t, ok)
 	assert.Nil(t, filter.From)
 	assert.Equal(t, time.Date(2026, 10, 2, 0, 0, 0, 0, time.UTC), filter.To.UTC())
+}
+
+// Дело питомца попадает в элемент списка.
+func TestGetAllPetHandler_WithTask(t *testing.T) {
+	mock := setupMockDB(t)
+	expectTokensValid(mock, testUserID)
+	mock.ExpectQuery(`SELECT p\.id, p\.name, p\.breed, p\.species, CASE WHEN p\.user_id`).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "name", "breed", "species", "access", "owner_id", "breed_custom"}).
+			AddRow(testPetID, "Rex", "Labrador", "dog", "owner", testUserID, nil))
+	mock.ExpectQuery(`FROM pet_access_notice`).WillReturnRows(sqlmock.NewRows(accessNoticeColumns))
+	expectOwnerNames(mock, map[string]string{testUserID: "Owner"})
+	expectNoPetPhotos(mock)
+	reminderID := "66666666-6666-6666-6666-666666666666"
+	remindAt := time.Date(2030, 1, 2, 9, 0, 0, 0, time.UTC)
+	mock.ExpectQuery(petTasksSQL).WillReturnRows(sqlmock.NewRows(petTaskColumns).
+		AddRow(testPetID, reminderID, "medication", []byte(`{"name":"Drops"}`), remindAt, "Drops"))
+
+	w := httptest.NewRecorder()
+	r := petRequest(t, http.MethodGet, "/pet", nil, true)
+	GetAllPetHandler(w, r)
+
+	assert.Equal(t, http.StatusOK, w.Code)
+	var resp models.PetResponse
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	require.Len(t, resp.Items, 1)
+	task := resp.Items[0].Task
+	require.NotNil(t, task)
+	assert.Equal(t, reminderID, task.ReminderID)
+	assert.Equal(t, "2030-01-02T09:00:00Z", task.RemindAt)
+	assert.JSONEq(t, `{"name":"Drops"}`, string(task.Value))
+	require.NotNil(t, task.SourceTitle)
+	assert.Equal(t, "Drops", *task.SourceTitle)
+	require.NoError(t, mock.ExpectationsWereMet())
 }

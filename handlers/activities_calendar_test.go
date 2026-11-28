@@ -36,9 +36,9 @@ const calendarRemindersQuery = `SELECT r\.remind_at\s+FROM reminder r\s+JOIN rem
 
 // reminderCalendarQuery — выборка незавершённых напоминаний с данными
 // настроек (GET /activities/day).
-const reminderCalendarQuery = `SELECT r\.id, r\.plan_id, r\.remind_at, r\.notes, p\.notes, p\.type, p\.value,\s+p\.source, COALESCE\(med\.name, vac\.name\),\s+\(SELECT COUNT\(\*\) FROM reminder o WHERE o\.plan_id = p\.id AND o\.closed_at IS NULL\),\s+p\.user_id::text, p\.repeat_interval_days, p\.tz\s+FROM reminder r`
+const reminderCalendarQuery = `SELECT r\.id, r\.plan_id, r\.remind_at, r\.notes, p\.notes, p\.type, p\.value,\s+p\.source, COALESCE\(med\.name, vac\.name, visit\.reason\),\s+\(SELECT COUNT\(\*\) FROM reminder o WHERE o\.plan_id = p\.id AND o\.closed_at IS NULL\),\s+p\.user_id::text, p\.repeat_interval_days, p\.tz, p\.source_id\s+FROM reminder r`
 
-var reminderCalendarColumns = []string{"id", "plan_id", "remind_at", "notes", "notes", "type", "value", "source", "source_title", "unclosed", "author_id", "repeat_interval_days", "tz"}
+var reminderCalendarColumns = []string{"id", "plan_id", "remind_at", "notes", "notes", "type", "value", "source", "source_title", "unclosed", "author_id", "repeat_interval_days", "tz", "source_id"}
 
 type calendarResponse struct {
 	Items []struct {
@@ -234,7 +234,7 @@ func TestGetActivitiesDayHandler_Success(t *testing.T) {
 	expectTokensValid(mock, testUserID)
 	eventID := "44444444-4444-4444-4444-444444444444"
 	eventDate := time.Date(2024, 1, 1, 10, 0, 0, 0, time.UTC)
-	mock.ExpectQuery(`SELECT e\.id, e\.user_id, e\.date_time, e\.type, e\.notes, e\.value, e\.has_time\s+FROM event e\s+WHERE e\.deleted_at IS NULL\s+AND \(CASE WHEN e\.has_time[\s\S]+END\)\s+AND e\.id IN \(\s+SELECT scope\.event_id FROM event_pet scope[\s\S]+AND EXISTS`).
+	mock.ExpectQuery(`SELECT e\.id, e\.user_id, e\.date_time, e\.type, e\.notes, e\.value, e\.has_time, e\.medication_id\s+FROM event e\s+WHERE e\.deleted_at IS NULL\s+AND \(CASE WHEN e\.has_time[\s\S]+END\)\s+AND e\.id IN \(\s+SELECT scope\.event_id FROM event_pet scope[\s\S]+AND EXISTS`).
 		WithArgs(testUserID, sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg()).
 		WillReturnRows(eventRow(eventID, "weight", `{"amount":5}`, eventDate))
 	expectEventPets(mock, eventID, petRex)
@@ -252,7 +252,7 @@ func TestGetActivitiesDayHandler_Success(t *testing.T) {
 	mock.ExpectQuery(reminderCalendarQuery).
 		WithArgs(testUserID, sqlmock.AnyArg(), sqlmock.AnyArg()).
 		WillReturnRows(sqlmock.NewRows(reminderCalendarColumns).
-			AddRow(reminderID, planID, time.Date(2024, 1, 1, 8, 0, 0, 0, time.UTC), "2 пипетки", "1 таблетка", "medication", []byte(`{"name":"Нурофен"}`), "medication", "Нурофен", 4, testUserID, nil, "UTC"))
+			AddRow(reminderID, planID, time.Date(2024, 1, 1, 8, 0, 0, 0, time.UTC), "2 пипетки", "1 таблетка", "medication", []byte(`{"name":"Нурофен"}`), "medication", "Нурофен", 4, testUserID, nil, "UTC", nil))
 	mock.ExpectQuery(`SELECT link\.plan_id, pet\.id, pet\.name, pet\.species\s+FROM reminder_plan_pet link`).
 		WillReturnRows(sqlmock.NewRows([]string{"plan_id", "id", "name", "species"}).
 			AddRow(planID, testPetID, "Rex", "DOG").AddRow(planID, testPetID2, "Tom", "CAT"))
@@ -334,7 +334,7 @@ func TestGetActivitiesDayHandler_UsesClientTimeZoneBounds(t *testing.T) {
 	mock := setupMockDBUnordered(t)
 	expectTokensValid(mock, testUserID)
 	eventID := "44444444-4444-4444-4444-444444444444"
-	mock.ExpectQuery(`SELECT e\.id, e\.user_id, e\.date_time, e\.type, e\.notes, e\.value, e\.has_time\s+FROM event e\s+WHERE e\.deleted_at IS NULL`).
+	mock.ExpectQuery(`SELECT e\.id, e\.user_id, e\.date_time, e\.type, e\.notes, e\.value, e\.has_time, e\.medication_id\s+FROM event e\s+WHERE e\.deleted_at IS NULL`).
 		WithArgs(testUserID,
 			timeArg(time.Date(2026, 9, 27, 4, 0, 0, 0, time.UTC)),
 			timeArg(time.Date(2026, 9, 28, 4, 0, 0, 0, time.UTC)),
@@ -379,7 +379,7 @@ func TestGetActivitiesDayHandler_InvalidTimeZone(t *testing.T) {
 func TestGetActivitiesDayHandler_EmptyResultNo404(t *testing.T) {
 	mock := setupMockDBUnordered(t)
 	expectTokensValid(mock, testUserID)
-	mock.ExpectQuery(`SELECT e\.id, e\.user_id, e\.date_time, e\.type, e\.notes, e\.value, e\.has_time\s+FROM event e\s+WHERE e\.deleted_at IS NULL`).
+	mock.ExpectQuery(`SELECT e\.id, e\.user_id, e\.date_time, e\.type, e\.notes, e\.value, e\.has_time, e\.medication_id\s+FROM event e\s+WHERE e\.deleted_at IS NULL`).
 		WillReturnRows(newEventRows().Rows)
 	mock.ExpectQuery(reminderCalendarQuery).
 		WillReturnRows(sqlmock.NewRows(reminderCalendarColumns))

@@ -1537,6 +1537,16 @@
             "in": "query",
             "required": false,
             "description": "Имя часового пояса IANA. Обязателен, если передан from или to, иначе — 400. Если передан без from/to, используется для distinct_days в available_filters; без tz distinct_days считается в UTC."
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "name": "medication_id",
+            "in": "query",
+            "required": false,
+            "description": "Только события, связанные с этим лекарством. Не uuid — 400."
           }
         ]
       }
@@ -3108,7 +3118,7 @@
       },
       "patch": {
         "summary": "/diseases/{id}",
-        "description": "Частичное обновление заболевания — обновляются только переданные поля.",
+        "description": "Частичное обновление заболевания. При изменении status обязателен status_date (иначе 400), добавляется запись истории. remission — только при is_chronic=true. Перевод из cured в другое состояние очищает resolved_date.",
         "tags": [
           "disease-controller"
         ],
@@ -3314,7 +3324,7 @@
       },
       "post": {
         "summary": "/pet/{id}/vet-visits",
-        "description": "Создание визита к ветеринару для питомца. Заголовок Idempotency-Key: повторная отправка с тем же ключом для того же питомца возвращает 201 с id ранее созданной записи, новая запись не создаётся.",
+        "description": "Создание визита. Визит, новая болезнь, повторный визит, напоминания и факт создаются в одной транзакции. Визит с уже наступившим моментом (в том числе без времени на сегодня и раньше) сразу считается состоявшимся. Idempotency-Key: повтор с тем же ключом возвращает 201 с id ранее созданной записи.",
         "tags": [
           "vet-visit-controller"
         ],
@@ -3322,6 +3332,9 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/ScheduleTimeZone"
           }
         ],
         "requestBody": {
@@ -3444,7 +3457,7 @@
       },
       "patch": {
         "summary": "/vet-visits/{id}",
-        "description": "Частичное обновление визита к ветеринару — обновляются только переданные поля.",
+        "description": "Частичное обновление. Изменение даты/времени на наступивший момент отмечает визит состоявшимся; перенос состоявшегося визита в будущее очищает completed_at и мягко удаляет факт.",
         "tags": [
           "vet-visit-controller"
         ],
@@ -3502,7 +3515,12 @@
               }
             }
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ScheduleTimeZone"
+          }
+        ]
       },
       "delete": {
         "summary": "/vet-visits/{id}",
@@ -3536,6 +3554,98 @@
           },
           "404": {
             "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "description": "Мягкое удаление визита; факт визита удаляется мягко, напоминания — жёстко. Повторный визит остаётся."
+      }
+    },
+    "/vet-visits/{id}/complete": {
+      "parameters": [
+        {
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": "id",
+          "in": "path",
+          "required": true
+        },
+        {
+          "$ref": "#/components/parameters/AppVersion"
+        }
+      ],
+      "post": {
+        "summary": "/vet-visits/{id}/complete",
+        "description": "Отметить запланированный визит, момент которого наступил, состоявшимся: записывает completed_at, создаёт факт и жёстко удаляет оставшиеся напоминания визита. Уже состоялся или момент не наступил — 409.",
+        "tags": [
+          "vet-visit-controller"
+        ],
+        "operationId": "post-vet-visit-complete",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ScheduleTimeZone"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompleteVetVisitResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden: доступ к питомцу есть, но роли недостаточно для операции (запись для view, операция владельца для full и view)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
             "content": {
               "application/json": {
                 "schema": {
@@ -3900,7 +4010,7 @@
       ],
       "get": {
         "summary": "/pet/{id}/medications",
-        "description": "Список курсов лекарств питомца с пагинацией через query-параметры limit (по умолчанию 50, максимум 200) и offset (по умолчанию 0). next_dose вычисляется, трактуя даты и times расписания как местное время часового пояса tz (обязательный параметр).",
+        "description": "Неудалённые лекарства питомца: сначала незавершённые курсы по next_dose (без него — после них), затем завершённые по дате окончания убыв. Пагинация limit (по умолчанию 50, максимум 200) и offset. tz — обязательный параметр: в нём вычисляются is_completed, next_dose и reminders.",
         "tags": [
           "medication-controller"
         ],
@@ -3989,7 +4099,7 @@
       },
       "post": {
         "summary": "/pet/{id}/medications",
-        "description": "Создание курса лекарств для питомца. Опционально создаёт набор напоминаний сразу (add_reminders=true, недопустимо при frequency_type=as_needed) — либо можно создать его позже через POST /medications/{id}/reminders. Если расчёт не даёт будущих моментов, курс сохраняется без набора (не ошибка). Заголовок Idempotency-Key: повторная отправка с тем же ключом для того же питомца возвращает 201 с id ранее созданной записи, новая запись не создаётся. Даты и times расписания трактуются как местное время часового пояса tz (обязательный параметр).",
+        "description": "Создание лекарства. add_reminders=true создаёт набор напоминаний; если будущих моментов нет, лекарство сохраняется без набора (не ошибка). Idempotency-Key: повтор с тем же ключом возвращает 201 с id ранее созданной записи.",
         "tags": [
           "medication-controller"
         ],
@@ -4044,6 +4154,72 @@
           },
           "403": {
             "description": "Forbidden: доступ к питомцу есть, но роли недостаточно для операции (запись для view, операция владельца для full и view)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/pet/{id}/vetpassport/files": {
+      "parameters": [
+        {
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": "id",
+          "in": "path",
+          "required": true
+        },
+        {
+          "$ref": "#/components/parameters/AppVersion"
+        }
+      ],
+      "get": {
+        "summary": "/pet/{id}/vetpassport/files",
+        "description": "Все подтверждённые файлы неудалённых вакцинаций, болезней, визитов, аллергий и лекарств питомца: record_date по убыванию (без даты — в конце), внутри записи — по position. Любая роль у питомца; питомец без доступа — 404.",
+        "tags": [
+          "pets-controller"
+        ],
+        "operationId": "get-pet-vetpassport-files",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetVetpassportFilesResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
             "content": {
               "application/json": {
                 "schema": {
@@ -4137,7 +4313,7 @@
       },
       "patch": {
         "summary": "/medications/{id}",
-        "description": "Частичное обновление курса лекарств — обновляются только переданные поля. reminder_plan_id доступен только на чтение. name и dosage применяются к настройкам существующего набора. При regenerate_reminders=true расписание применяется к настройкам набора; если новое расписание не даёт будущих моментов — 400. Даты и times трактуются как местное время часового пояса tz (обязательный параметр).",
+        "description": "Частичное обновление. Изменение расписания очищает finished_on. При regenerate_reminders=true и наличии набора будущие незавершённые напоминания пересоздаются; если будущих моментов нет — 400. Переход на as_needed при наличии набора требует regenerate_reminders=true (иначе 400) и удаляет набор. name и dosage применяются к настройкам набора без пересоздания.",
         "tags": [
           "medication-controller"
         ],
@@ -4242,7 +4418,8 @@
               }
             }
           }
-        }
+        },
+        "description": "Мягкое удаление лекарства и жёсткое — его набора напоминаний. Факты приёма и покупки остаются."
       }
     },
     "/reminder-plans": {
@@ -4394,7 +4571,7 @@
       },
       "patch": {
         "summary": "/reminder-plans/{id}",
-        "description": "Изменить все напоминания. Если переданное расписание отличается от сохранённого, будущие незавершённые напоминания (remind_at > now()) жёстко удаляются вместе с собственными файлами и создаются заново; прошедшие незавершённые и закрытые не затрагиваются. Для настроек с source != manual type/value/notes не принимаются (400), расписание применяется к лекарству/вакцинации в той же транзакции.",
+        "description": "Изменить все напоминания. Если переданное расписание отличается от сохранённого, будущие незавершённые напоминания (remind_at > now()) жёстко удаляются вместе с собственными файлами и создаются заново; прошедшие незавершённые и закрытые не затрагиваются. Для настроек с source != manual type/value/notes не принимаются (400), расписание применяется к лекарству/вакцинации в той же транзакции. Расписание лекарства из нескольких этапов здесь не меняется (409). У лекарства из одного этапа допустимы daily, specific_days, every_n_days (once — 400). У напоминания визита меняется только момент, не позже визита (400).",
         "tags": [
           "reminder-controller"
         ],
@@ -4457,6 +4634,16 @@
           },
           "404": {
             "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
             "content": {
               "application/json": {
                 "schema": {
@@ -4688,7 +4875,7 @@
       ],
       "post": {
         "summary": "/reminders/{id}/complete",
-        "description": "Закрывает прошедшее напоминание: done=true создаёт факт (event) с данными настроек и date=remind_at (либо performed_date/performed_time, если переданы; без performed_time факт без времени), done=false закрывает без факта. Для напоминания на следующую вакцинацию дополнительно завершает вакцинацию (completed_at, completed_on). Будущее напоминание — 409. Повтор для закрытого как done/skipped, пока настройки существуют, возвращает 200 с тем же fact_event_id; если настроек уже нет — 404.",
+        "description": "Закрывает прошедшее напоминание: done=true создаёт факт (event) с данными настроек и date=remind_at (либо performed_date/performed_time, если переданы; без performed_time факт без времени), done=false закрывает без факта. Для напоминания на следующую вакцинацию дополнительно завершает вакцинацию (completed_at, completed_on). Будущее напоминание — 409. Повтор для закрытого как done/skipped, пока настройки существуют, возвращает 200 с тем же fact_event_id; если настроек уже нет — 404. Для напоминания визита: done=true при наступившем моменте визита отмечает визит состоявшимся и возвращает id факта визита; если момент визита не наступил, визит уже состоялся или done=false — напоминание закрывается без факта. Факт из напоминания лекарства получает medication_id.",
         "tags": [
           "reminder-controller"
         ],
@@ -4982,7 +5169,7 @@
       ],
       "post": {
         "summary": "/medications/{id}/reminders",
-        "description": "Создаёт набор напоминаний курса (настройки source=medication и до 60 напоминаний) по расписанию из frequency_type/weekdays/interval_days/times/start_date/end_date курса. Недоступно при frequency_type=as_needed (400); если набор уже есть — 409; если будущих моментов нет — 400. Возвращает актуальный курс с reminder_plan_id. Даты и times трактуются как местное время часового пояса tz (обязательный параметр).",
+        "description": "Одна операция для создания и пополнения набора напоминаний: добавляет reminders.can_add ближайших следующих моментов расписания, создавая настройки (source=medication), если их нет, и ставит reminders.enabled=true. Если добавлять нечего, а набор есть, — 200 без изменений. 400 — as_needed, завершённый курс либо набора нет и будущих моментов нет.",
         "tags": [
           "medication-controller"
         ],
@@ -4992,6 +5179,139 @@
             "$ref": "#/components/parameters/ScheduleTimeZone"
           }
         ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetMedicationResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden: доступ к питомцу есть, но роли недостаточно для операции (запись для view, операция владельца для full и view)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "/medications/{id}/reminders",
+        "description": "Физически удаляет настройки напоминаний лекарства со всеми напоминаниями и файлами и ставит reminders.enabled=false. Факты приёма не затрагиваются. Если набора нет и reminders.enabled=false — 404.",
+        "tags": [
+          "medication-controller"
+        ],
+        "operationId": "delete-medication-reminders",
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden: доступ к питомцу есть, но роли недостаточно для операции (запись для view, операция владельца для full и view)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/medications/{id}/finish": {
+      "parameters": [
+        {
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": "id",
+          "in": "path",
+          "required": true
+        },
+        {
+          "$ref": "#/components/parameters/AppVersion"
+        }
+      ],
+      "post": {
+        "summary": "/medications/{id}/finish",
+        "description": "Завершить приём: записывает finished_on, жёстко удаляет будущие незавершённые напоминания, reminders.enabled=false. Прошедшие неотмеченные напоминания и факты остаются. Уже завершённый курс — 409.",
+        "tags": [
+          "medication-controller"
+        ],
+        "operationId": "post-medication-finish",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ScheduleTimeZone"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FinishMedicationRequest"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "OK",
@@ -5054,17 +5374,55 @@
             }
           }
         }
-      },
-      "delete": {
-        "summary": "/medications/{id}/reminders",
-        "description": "ВНИМАНИЕ: физически (hard delete) удаляет настройки напоминания курса вместе со всеми напоминаниями и файлами; отменить действие нельзя. Факты приёма, созданные ранее отметкой «выполнено», не затрагиваются. Если набора нет — 404.",
+      }
+    },
+    "/medications/{id}/resume": {
+      "parameters": [
+        {
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": "id",
+          "in": "path",
+          "required": true
+        },
+        {
+          "$ref": "#/components/parameters/AppVersion"
+        }
+      ],
+      "post": {
+        "summary": "/medications/{id}/resume",
+        "description": "Возобновить приём: очищает finished_on, напоминания не восстанавливаются. 409 — end_date в прошлом (в поясе tz). У курса без finished_on и с не прошедшей end_date — 200 без изменений.",
         "tags": [
           "medication-controller"
         ],
-        "operationId": "delete-medication-reminders",
+        "operationId": "post-medication-resume",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ScheduleTimeZone"
+          }
+        ],
         "responses": {
-          "204": {
-            "description": "No Content"
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetMedicationResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetErrorResponse"
+                }
+              }
+            }
           },
           "401": {
             "description": "Unauthorized",
@@ -5088,6 +5446,16 @@
           },
           "404": {
             "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
             "content": {
               "application/json": {
                 "schema": {
@@ -6556,10 +6924,6 @@
             "nullable": true,
             "description": "Текущий вес питомца в кг, вычисляется как amount последнего по date_time события типа weight; null если таких событий нет. Не хранится как отдельное поле питомца."
           },
-          "body_condition": {
-            "$ref": "#/components/schemas/PetBodyConditionEnum",
-            "nullable": true
-          },
           "microchipped": {
             "type": "boolean",
             "nullable": true,
@@ -6685,6 +7049,12 @@
             "type": "boolean",
             "default": true,
             "description": "false — событие без времени: date содержит календарную дату как YYYY-MM-DDT00:00:00Z, время не показывается, календарный день не зависит от часового пояса."
+          },
+          "medication_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "description": "Лекарство, с которым связано событие: только type=medication (факт приёма; pet_ids — ровно питомец лекарства) и type=purchase с value.category=medicines (pet_ids включают питомца лекарства). Остаётся после удаления лекарства."
           }
         }
       },
@@ -7429,6 +7799,7 @@
           "water_quality",
           "heat_cycle",
           "vaccination",
+          "vet_visit",
           "purchase"
         ],
         "type": "string"
@@ -7504,6 +7875,12 @@
           },
           "value": {
             "$ref": "#/components/schemas/EventValue"
+          },
+          "medication_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "description": "Лекарство, с которым связано событие: только type=medication (факт приёма; pet_ids — ровно питомец лекарства) и type=purchase с value.category=medicines (pet_ids включают питомца лекарства). Лекарство должно существовать и не быть удалено, иначе 400."
           }
         }
       },
@@ -7566,6 +7943,41 @@
           },
           "owner": {
             "$ref": "#/components/schemas/PetOwnerRef"
+          },
+          "task": {
+            "$ref": "#/components/schemas/PetListTask"
+          }
+        }
+      },
+      "PetListTask": {
+        "title": "PetListTask",
+        "type": "object",
+        "description": "Дело питомца для списка: последнее наступившее незавершённое напоминание, а если таких нет — ближайшее в пределах 7 дней. Поле отсутствует, когда дел нет.",
+        "required": [
+          "reminder_id",
+          "type",
+          "value",
+          "remind_at"
+        ],
+        "properties": {
+          "reminder_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "type": {
+            "$ref": "#/components/schemas/GetEventEnum"
+          },
+          "value": {
+            "$ref": "#/components/schemas/EventValue"
+          },
+          "remind_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Момент напоминания; раньше текущего — напоминание просрочено."
+          },
+          "source_title": {
+            "type": "string",
+            "description": "Название записи, из которой созданы настройки (лекарство, вакцинация, причина визита)."
           }
         }
       },
@@ -7675,9 +8087,6 @@
               "id": "w31ght0req0001"
             },
             "description": "Вес питомца в кг (0.001–400), опционально. Не сохраняется как поле питомца — при передаче сервер создаёт событие типа weight со значением amount=weight."
-          },
-          "body_condition": {
-            "$ref": "#/components/schemas/PetBodyConditionEnum"
           },
           "microchipped": {
             "type": "boolean",
@@ -7789,10 +8198,6 @@
             "nullable": true,
             "description": "Вес питомца в кг (0.001–400), опционально. Отсутствие ключа и явный null равнозначны — событие weight не создаётся. При передаче не-null числа сервер создаёт новое событие типа weight; существующие события не изменяются."
           },
-          "body_condition": {
-            "$ref": "#/components/schemas/PetBodyConditionEnum",
-            "nullable": true
-          },
           "microchipped": {
             "type": "boolean",
             "description": "Профильное поле группы видов «Млекопитающие» (см. «Профильные поля питомца по видам», «Редактирование питомца — Backend»). Отсутствие ключа не меняет значение."
@@ -7801,7 +8206,7 @@
             "type": "string",
             "maxLength": 50,
             "nullable": true,
-            "description": "Профильное поле группы видов «Млекопитающие». Отсутствие ключа не меняет значение, пустая строка очищает поле (то же соглашение, что и body_condition)."
+            "description": "Профильное поле группы видов «Млекопитающие». Отсутствие ключа не меняет значение, пустая строка очищает поле."
           },
           "ringed": {
             "type": "boolean",
@@ -7878,6 +8283,12 @@
             "x-stoplight": {
               "id": "kfp7x6mgpy200"
             }
+          },
+          "medication_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "description": "Лекарство, с которым связано событие (факт приёма или покупка); остаётся после удаления лекарства."
           },
           "pets": {
             "type": "array",
@@ -7975,7 +8386,7 @@
           }
         },
         "minProperties": 1,
-        "description": "Частичное обновление события; хотя бы одно из date/type/notes/value/pet_ids. Владение проверяется по владельцу записи, а не по питомцу из запроса."
+        "description": "Частичное обновление события; хотя бы одно из date/type/notes/value/pet_ids. Владение проверяется по владельцу записи, а не по питомцу из запроса. medication_id не передаётся: связь сохраняется, пока тип, категория и питомцы события её допускают, и снимается, если перестают."
       },
       "ImportLocalDataPet": {
         "title": "ImportLocalDataPet",
@@ -8055,11 +8466,6 @@
             "x-stoplight": {
               "id": "74np2q5rd7dra"
             }
-          },
-          "body_condition": {
-            "$ref": "#/components/schemas/PetBodyConditionEnum",
-            "nullable": true,
-            "description": "Кондиция тела питомца, опционально (см. «Ведпаспорт — Backend», паритет сущностей при переносе)."
           },
           "microchipped": {
             "type": "boolean",
@@ -8149,6 +8555,11 @@
             "type": "boolean",
             "default": true,
             "description": "false — событие без времени (date обязана быть календарной датой YYYY-MM-DDT00:00:00Z). Для POST /events поле не принимается."
+          },
+          "medication_local_id": {
+            "type": "string",
+            "nullable": true,
+            "description": "local_id из medications[] того же питомца (факт приёма или покупка)."
           }
         }
       },
@@ -8228,7 +8639,7 @@
           },
           "reminder_plans": {
             "type": "array",
-            "description": "Переносимые настройки напоминаний с их незавершёнными напоминаниями (может быть пустым). pet_local_id должен совпадать с одним из pets[].local_id этого же запроса. Источник настроек сервер определяет по ссылкам medications[].reminder_plan_local_id и vaccinations[].next_reminder_plan_local_id, остальные — manual.",
+            "description": "Переносимые настройки напоминаний с их незавершёнными напоминаниями (может быть пустым). pet_local_id должен совпадать с одним из pets[].local_id этого же запроса. Источник настроек сервер определяет по ссылкам medications[].reminder_plan_local_id, vaccinations[].next_reminder_plan_local_id и extra_reminder_plan_local_ids, vet_visits[].reminder_plan_local_ids; остальные — manual.",
             "items": {
               "$ref": "#/components/schemas/ImportReminderPlan"
             }
@@ -8557,7 +8968,7 @@
       "EventValue": {
         "title": "EventValue",
         "type": "object",
-        "description": "Типизированное значение события. Состав полей определяется полем type события (размеченное объединение, дискриминатор — type; см. требование «Модель значения события и реестр метрик»). На уровне схемы перечислены все возможные поля; обязательность, диапазоны и допустимость поля для конкретного type проверяются сервером по единому реестру метрик. Поле, не описанное формой value для данного type, даёт 400, а не игнорируется молча.\n\nСостав по типам:\n* weight — amount (кг, 0.001–400)\n* temperature — amount (°C, 0–50), kind (EventTemperatureKindEnum)\n* feeding — amount (0.01–5000), unit, food\n* water — amount (мл, 0.1–5000)\n* activity — duration_min (1–1440), kind (EventActivityKindEnum), distance_m (0–100000, опционально)\n* sleep — duration_min (1–1440)\n* medication — name (1–100), dose_amount (0.001–10000) и dose_unit — только вместе, опционально\n* hygiene — procedure\n* mood — state\n* urine — status (EventUrineStatusEnum)\n* defecation — status (EventDefecationStatusEnum)\n* diarrhea — status (EventDiarrheaStatusEnum)\n* vomit — status (EventVomitStatusEnum)\n* other — label (1–50)\n* molting — status (EventMoltingStatusEnum)\n* egg_laying — count (шт., 1–200), status (EventEggLayingStatusEnum, опционально)\n* water_quality — temperature_c (°C, 0–40, опц.), ph (0–14, опц.), ammonia_ppm (ppm, 0–10, опц.), changed_volume_ml (мл, 0–200000, опц.) — хотя бы одно из четырёх обязательно\n* heat_cycle — phase (EventHeatCyclePhaseEnum)\n* purchase — category (EventPurchaseCategoryEnum), price (0–10000000, валюта не хранится)\n* vaccination — name (1–100, название вакцины), vaccination_at (date-time, опционально). Системный тип: создаётся только флоу «Вакцинации»; POST /events и POST /reminder-plans с этим типом отклоняются (400), type и value у такой записи через PATCH не меняются (400).\n\nПоле status используется несколькими типами с разными допустимыми значениями (EventUrineStatusEnum, EventDefecationStatusEnum, EventDiarrheaStatusEnum, EventVomitStatusEnum, EventMoltingStatusEnum, EventEggLayingStatusEnum в зависимости от type) — конкретный enum для присланного type проверяется сервером, а не схемой.",
+        "description": "Типизированное значение события. Состав полей определяется полем type события (размеченное объединение, дискриминатор — type; см. требование «Модель значения события и реестр метрик»). На уровне схемы перечислены все возможные поля; обязательность, диапазоны и допустимость поля для конкретного type проверяются сервером по единому реестру метрик. Поле, не описанное формой value для данного type, даёт 400, а не игнорируется молча.\n\nСостав по типам:\n* weight — amount (кг, 0.001–400)\n* temperature — amount (°C, 0–50), kind (EventTemperatureKindEnum)\n* feeding — amount (0.01–5000), unit, food\n* water — amount (мл, 0.1–5000)\n* activity — duration_min (1–1440), kind (EventActivityKindEnum), distance_m (0–100000, опционально)\n* sleep — duration_min (1–1440)\n* medication — name (1–100), dose_amount (0.001–10000) и dose_unit — только вместе, опционально\n* hygiene — procedure\n* mood — state\n* urine — status (EventUrineStatusEnum)\n* defecation — status (EventDefecationStatusEnum)\n* diarrhea — status (EventDiarrheaStatusEnum)\n* vomit — status (EventVomitStatusEnum)\n* other — label (1–50)\n* molting — status (EventMoltingStatusEnum)\n* egg_laying — count (шт., 1–200), status (EventEggLayingStatusEnum, опционально)\n* water_quality — temperature_c (°C, 0–40, опц.), ph (0–14, опц.), ammonia_ppm (ppm, 0–10, опц.), changed_volume_ml (мл, 0–200000, опц.) — хотя бы одно из четырёх обязательно\n* heat_cycle — phase (EventHeatCyclePhaseEnum)\n* purchase — category (EventPurchaseCategoryEnum), price (0–10000000, валюта не хранится)\n* vaccination — name (1–100, название вакцины), vaccination_at (date-time, опционально). Системный тип: создаётся только флоу «Вакцинации»; POST /events и POST /reminder-plans с этим типом отклоняются (400), type и value у такой записи через PATCH не меняются (400).\n* vet_visit — reason (1–200), clinic (до 200, опционально), visit_date и visit_time (опционально, только у напоминаний визита). Системный тип: создаётся только флоу «Посещения ветеринара»; POST /events и POST /reminder-plans его отклоняют (400), type и value через PATCH не меняются (400).\n\nПоле status используется несколькими типами с разными допустимыми значениями (EventUrineStatusEnum, EventDefecationStatusEnum, EventDiarrheaStatusEnum, EventVomitStatusEnum, EventMoltingStatusEnum, EventEggLayingStatusEnum в зависимости от type) — конкретный enum для присланного type проверяется сервером, а не схемой.",
         "additionalProperties": false,
         "properties": {
           "amount": {
@@ -8657,6 +9068,27 @@
             "type": "string",
             "format": "date",
             "description": "Дата следующей вакцинации (type=vaccination, опционально): задана у дополнительных напоминаний вакцинации, поддерживается сервером при изменении next_date; у фактов и напоминания на следующую вакцинацию отсутствует. Клиентом не задаётся."
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "Причина визита (type=vet_visit). Клиентом не задаётся вне импорта."
+          },
+          "clinic": {
+            "type": "string",
+            "maxLength": 200,
+            "description": "Клиника или врач (type=vet_visit)."
+          },
+          "visit_date": {
+            "type": "string",
+            "format": "date",
+            "description": "Дата приёма (напоминания визита)."
+          },
+          "visit_time": {
+            "type": "string",
+            "format": "time",
+            "description": "HH:MM, время приёма (напоминания визита)."
           }
         }
       },
@@ -9071,18 +9503,6 @@
           }
         }
       },
-      "PetBodyConditionEnum": {
-        "title": "PetBodyConditionEnum",
-        "type": "string",
-        "description": "Кондиция тела питомца (body condition score), вычисляется/задаётся вручную, хранится как поле питомца.",
-        "enum": [
-          "underweight",
-          "thin",
-          "normal",
-          "overweight",
-          "obese"
-        ]
-      },
       "PetWaterTypeEnum": {
         "title": "PetWaterTypeEnum",
         "type": "string",
@@ -9095,10 +9515,29 @@
       "DiseaseStatusEnum": {
         "title": "DiseaseStatusEnum",
         "type": "string",
+        "description": "remission — только у хронической болезни.",
         "enum": [
           "active",
+          "remission",
           "cured"
         ]
+      },
+      "DiseaseStateChange": {
+        "title": "DiseaseStateChange",
+        "type": "object",
+        "required": [
+          "status",
+          "date"
+        ],
+        "properties": {
+          "status": {
+            "$ref": "#/components/schemas/DiseaseStatusEnum"
+          },
+          "date": {
+            "type": "string",
+            "format": "date"
+          }
+        }
       },
       "AllergySeverityEnum": {
         "title": "AllergySeverityEnum",
@@ -9592,6 +10031,101 @@
           }
         ]
       },
+      "VetVisitReminder": {
+        "title": "VetVisitReminder",
+        "type": "object",
+        "description": "Незавершённое напоминание визита.",
+        "required": [
+          "plan_id",
+          "date",
+          "time"
+        ],
+        "properties": {
+          "plan_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Настройки напоминания (source=vet_visit)."
+          },
+          "date": {
+            "type": "string",
+            "format": "date"
+          },
+          "time": {
+            "type": "string",
+            "format": "time",
+            "description": "HH:MM, местное время пояса настроек."
+          }
+        }
+      },
+      "VetVisitReminderInput": {
+        "title": "VetVisitReminderInput",
+        "type": "object",
+        "required": [
+          "date",
+          "time"
+        ],
+        "properties": {
+          "plan_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "description": "Только в PATCH: id настроек сохраняемого напоминания."
+          },
+          "date": {
+            "type": "string",
+            "format": "date"
+          },
+          "time": {
+            "type": "string",
+            "format": "time",
+            "description": "HH:MM[:SS] в поясе tz. Момент строго в будущем и не позже момента визита (визит без времени — не позже конца дня визита)."
+          }
+        }
+      },
+      "VetVisitFollowUp": {
+        "title": "VetVisitFollowUp",
+        "type": "object",
+        "description": "Повторный приём: отдельный визит с previous_visit_id и теми же причиной, клиникой и болезнями. Его момент позже момента исходного визита.",
+        "required": [
+          "visit_date"
+        ],
+        "properties": {
+          "visit_date": {
+            "type": "string",
+            "format": "date"
+          },
+          "visit_time": {
+            "type": "string",
+            "format": "time",
+            "nullable": true,
+            "description": "HH:MM[:SS]"
+          },
+          "reminders": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VetVisitReminderInput"
+            },
+            "maxItems": 3,
+            "nullable": true,
+            "description": "Напоминания повторного визита."
+          }
+        }
+      },
+      "VetVisitNewDisease": {
+        "title": "VetVisitNewDisease",
+        "type": "object",
+        "description": "Болезнь, создаваемая вместе с визитом (status=active, diagnosed_date=visit_date); для визита с датой в будущем — 400.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          }
+        }
+      },
       "GetAllergyDetailResponse": {
         "title": "GetAllergyDetailResponse",
         "description": "Аллергия из GET /allergies/{id}: поля элемента списка плюс полный список файлов.",
@@ -9638,6 +10172,94 @@
           }
         ]
       },
+      "VetpassportRecordTypeEnum": {
+        "title": "VetpassportRecordTypeEnum",
+        "type": "string",
+        "enum": [
+          "vaccination",
+          "disease",
+          "vet_visit",
+          "allergy",
+          "medication"
+        ]
+      },
+      "VetpassportFile": {
+        "title": "VetpassportFile",
+        "type": "object",
+        "required": [
+          "file_id",
+          "url",
+          "content_type",
+          "filename",
+          "record_type",
+          "record_id",
+          "record_title",
+          "record_date"
+        ],
+        "properties": {
+          "file_id": {
+            "type": "string",
+            "format": "uuid",
+            "x-stoplight": {
+              "id": "f11e0003fid"
+            }
+          },
+          "url": {
+            "type": "string",
+            "format": "uri",
+            "description": "Presigned GET URL — временная ссылка, не постоянный адрес.",
+            "x-stoplight": {
+              "id": "f11e0004url"
+            }
+          },
+          "content_type": {
+            "type": "string",
+            "x-stoplight": {
+              "id": "f11e0005ct"
+            }
+          },
+          "filename": {
+            "type": "string",
+            "nullable": true,
+            "description": "null для фотографий и для документов без переданного имени.",
+            "x-stoplight": {
+              "id": "f11e0006fn"
+            }
+          },
+          "record_type": {
+            "$ref": "#/components/schemas/VetpassportRecordTypeEnum"
+          },
+          "record_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "record_title": {
+            "type": "string",
+            "description": "Название вакцины, болезни, причина визита, аллерген, название лекарства."
+          },
+          "record_date": {
+            "type": "string",
+            "format": "date",
+            "nullable": true,
+            "description": "Основная дата записи: administered_date, diagnosed_date, visit_date, detected_date, start_date; null, если её нет."
+          }
+        }
+      },
+      "GetVetpassportFilesResponse": {
+        "title": "GetVetpassportFilesResponse",
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VetpassportFile"
+            }
+          }
+        }
+      },
       "GetDiseaseResponse": {
         "title": "GetDiseaseResponse",
         "type": "object",
@@ -9647,6 +10269,9 @@
           "name",
           "diagnosed_date",
           "status",
+          "is_chronic",
+          "resolved_date",
+          "history",
           "files_count",
           "author"
         ],
@@ -9669,6 +10294,22 @@
           },
           "status": {
             "$ref": "#/components/schemas/DiseaseStatusEnum"
+          },
+          "is_chronic": {
+            "type": "boolean"
+          },
+          "resolved_date": {
+            "type": "string",
+            "format": "date",
+            "nullable": true,
+            "description": "Дата выздоровления; только при status=cured."
+          },
+          "history": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DiseaseStateChange"
+            },
+            "description": "История изменений состояния по возрастанию даты."
           },
           "note": {
             "type": "string",
@@ -9710,6 +10351,22 @@
           "status": {
             "$ref": "#/components/schemas/DiseaseStatusEnum"
           },
+          "is_chronic": {
+            "type": "boolean",
+            "default": false
+          },
+          "resolved_date": {
+            "type": "string",
+            "format": "date",
+            "nullable": true,
+            "description": "Только при status=cured, не раньше diagnosed_date."
+          },
+          "status_date": {
+            "type": "string",
+            "format": "date",
+            "nullable": true,
+            "description": "Дата первой записи истории; по умолчанию diagnosed_date."
+          },
           "note": {
             "type": "string",
             "maxLength": 1000,
@@ -9731,6 +10388,20 @@
           },
           "status": {
             "$ref": "#/components/schemas/DiseaseStatusEnum"
+          },
+          "is_chronic": {
+            "type": "boolean"
+          },
+          "resolved_date": {
+            "type": "string",
+            "nullable": true,
+            "description": "YYYY-MM-DD; \"\" очищает. Только при status=cured, не раньше diagnosed_date."
+          },
+          "status_date": {
+            "type": "string",
+            "format": "date",
+            "nullable": true,
+            "description": "Дата изменения состояния по календарю пользователя; обязателен, если status меняется."
           },
           "note": {
             "type": "string",
@@ -9759,7 +10430,14 @@
           "id",
           "pet_id",
           "visit_date",
+          "visit_time",
           "reason",
+          "cost",
+          "disease_ids",
+          "previous_visit_id",
+          "completed_at",
+          "event_id",
+          "reminders",
           "files_count",
           "author"
         ],
@@ -9776,6 +10454,12 @@
             "type": "string",
             "format": "date"
           },
+          "visit_time": {
+            "type": "string",
+            "format": "time",
+            "nullable": true,
+            "description": "HH:MM, местное время приёма."
+          },
           "reason": {
             "type": "string",
             "maxLength": 200
@@ -9785,10 +10469,50 @@
             "maxLength": 200,
             "nullable": true
           },
+          "cost": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 10000000,
+            "nullable": true,
+            "description": "Стоимость; валюта не хранится."
+          },
           "note": {
             "type": "string",
             "maxLength": 1000,
             "nullable": true
+          },
+          "disease_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Связанные неудалённые болезни."
+          },
+          "previous_visit_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "description": "Визит, повторным к которому является этот."
+          },
+          "completed_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "description": "Визит состоялся."
+          },
+          "event_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "description": "Факт визита в календаре; null, если факта нет или он удалён."
+          },
+          "reminders": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VetVisitReminder"
+            },
+            "description": "Незавершённые напоминания визита."
           },
           "files_count": {
             "type": "integer",
@@ -9817,6 +10541,12 @@
             "type": "string",
             "format": "date"
           },
+          "visit_time": {
+            "type": "string",
+            "format": "time",
+            "nullable": true,
+            "description": "HH:MM[:SS]"
+          },
           "reason": {
             "type": "string",
             "maxLength": 200
@@ -9826,10 +10556,42 @@
             "maxLength": 200,
             "nullable": true
           },
+          "cost": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 10000000,
+            "nullable": true,
+            "description": "Стоимость; валюта не хранится."
+          },
           "note": {
             "type": "string",
             "maxLength": 1000,
             "nullable": true
+          },
+          "disease_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "maxItems": 10,
+            "uniqueItems": true,
+            "description": "Болезни того же питомца."
+          },
+          "new_disease": {
+            "$ref": "#/components/schemas/VetVisitNewDisease"
+          },
+          "reminders": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VetVisitReminderInput"
+            },
+            "maxItems": 3,
+            "nullable": true,
+            "description": "Напоминания запланированного визита."
+          },
+          "follow_up": {
+            "$ref": "#/components/schemas/VetVisitFollowUp"
           }
         }
       },
@@ -9841,6 +10603,11 @@
             "type": "string",
             "format": "date"
           },
+          "visit_time": {
+            "type": "string",
+            "nullable": true,
+            "description": "HH:MM[:SS]; \"\" очищает; отсутствие — не менять."
+          },
           "reason": {
             "type": "string",
             "maxLength": 200
@@ -9850,10 +10617,43 @@
             "maxLength": 200,
             "nullable": true
           },
+          "cost": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 10000000,
+            "nullable": true,
+            "description": "Переданный null очищает; отсутствие поля — не менять."
+          },
           "note": {
             "type": "string",
             "maxLength": 1000,
             "nullable": true
+          },
+          "disease_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "maxItems": 10,
+            "uniqueItems": true,
+            "nullable": true,
+            "description": "Отсутствие или null — не менять; [] — убрать все болезни."
+          },
+          "new_disease": {
+            "$ref": "#/components/schemas/VetVisitNewDisease"
+          },
+          "reminders": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VetVisitReminderInput"
+            },
+            "maxItems": 3,
+            "nullable": true,
+            "description": "Полный новый список; у сохраняемого элемента — plan_id; [] удаляет все; отсутствие поля — не менять (при смене даты/времени визита напоминания сдвигаются на тот же интервал)."
+          },
+          "follow_up": {
+            "$ref": "#/components/schemas/VetVisitFollowUp"
           }
         }
       },
@@ -9867,6 +10667,20 @@
           "id": {
             "type": "string",
             "format": "uuid"
+          }
+        }
+      },
+      "CompleteVetVisitResponse": {
+        "title": "CompleteVetVisitResponse",
+        "type": "object",
+        "required": [
+          "event_id"
+        ],
+        "properties": {
+          "event_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Созданный факт визита."
           }
         }
       },
@@ -10003,12 +10817,11 @@
       "MedicationFrequencyTypeEnum": {
         "title": "MedicationFrequencyTypeEnum",
         "type": "string",
-        "description": "Вид частоты приёма лекарства (по образцу раздела «Лекарства» Apple Health).",
+        "description": "Вид частоты этапа расписания лекарства. «По необходимости» — не частота, а поле as_needed лекарства.",
         "enum": [
           "daily",
           "specific_days",
-          "every_n_days",
-          "as_needed"
+          "every_n_days"
         ]
       },
       "MedicationTimeSlot": {
@@ -10031,6 +10844,79 @@
           }
         }
       },
+      "MedicationStage": {
+        "title": "MedicationStage",
+        "type": "object",
+        "description": "Этап расписания лекарства. Этапы идут подряд: первый начинается в start_date, каждый следующий — на следующий день после окончания предыдущего.",
+        "required": [
+          "frequency_type",
+          "times"
+        ],
+        "properties": {
+          "frequency_type": {
+            "$ref": "#/components/schemas/MedicationFrequencyTypeEnum"
+          },
+          "weekdays": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 7
+            },
+            "nullable": true,
+            "description": "Дни недели (пн=1..вс=7); обязательны, если и только если frequency_type=specific_days."
+          },
+          "interval_days": {
+            "type": "integer",
+            "nullable": true,
+            "minimum": 2,
+            "maximum": 365,
+            "description": "Обязателен, если и только если frequency_type=every_n_days; отсчитывается от первого дня своего этапа."
+          },
+          "times": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MedicationTimeSlot"
+            },
+            "minItems": 1,
+            "maxItems": 4,
+            "description": "Времена приёма в день, без повторов."
+          },
+          "duration_days": {
+            "type": "integer",
+            "nullable": true,
+            "minimum": 1,
+            "maximum": 365,
+            "description": "Длительность этапа в днях; обязательна у всех этапов, кроме последнего, у последнего отсутствует (его конец задаёт end_date)."
+          }
+        }
+      },
+      "MedicationReminders": {
+        "title": "MedicationReminders",
+        "type": "object",
+        "required": [
+          "enabled",
+          "remaining",
+          "can_add"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "Пользователь хочет получать напоминания (reminders_enabled). Исчерпание набора его не меняет."
+          },
+          "remaining": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Число незавершённых напоминаний с моментом в будущем."
+          },
+          "can_add": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 60,
+            "description": "Сколько напоминаний можно добавить сейчас: min(60 − remaining, число моментов расписания позже последнего созданного напоминания и позже текущего момента). 0 у завершённого курса и as_needed."
+          }
+        }
+      },
       "GetMedicationResponse": {
         "title": "GetMedicationResponse",
         "type": "object",
@@ -10039,9 +10925,20 @@
           "pet_id",
           "name",
           "dosage",
-          "frequency_type",
+          "as_needed",
+          "start_date",
+          "end_date",
+          "stages",
+          "finished_on",
+          "is_completed",
+          "next_dose",
+          "last_intake_at",
           "reminder_plan_id",
+          "reminders",
+          "disease_ids",
+          "vet_visit_id",
           "files_count",
+          "created_at",
           "author"
         ],
         "properties": {
@@ -10060,69 +10957,91 @@
           "dosage": {
             "type": "string",
             "maxLength": 100,
-            "description": "Базовая дозировка в свободной форме, например «1 таблетка» или «5 мл»; используется по умолчанию для времён приёма без собственного dose_note."
+            "description": "Базовая дозировка в свободной форме; используется по умолчанию для времён приёма без собственного dose_note."
           },
-          "frequency_type": {
-            "$ref": "#/components/schemas/MedicationFrequencyTypeEnum"
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Момент создания записи; по нему лекарство «по необходимости» датируется в «Истории»."
           },
-          "weekdays": {
-            "type": "array",
-            "nullable": true,
-            "description": "Дни недели приёма (пн=1..вс=7), только при frequency_type=specific_days, иначе null.",
-            "items": {
-              "type": "integer",
-              "minimum": 1,
-              "maximum": 7
-            }
-          },
-          "interval_days": {
-            "type": "integer",
-            "nullable": true,
-            "minimum": 2,
-            "maximum": 365,
-            "description": "Интервал в днях, только при frequency_type=every_n_days, иначе null."
-          },
-          "times": {
-            "type": "array",
-            "nullable": true,
-            "maxItems": 4,
-            "description": "Времена приёма в день, только при frequency_type!=as_needed, иначе null.",
-            "items": {
-              "$ref": "#/components/schemas/MedicationTimeSlot"
-            }
+          "as_needed": {
+            "type": "boolean",
+            "description": "Приём по необходимости, без расписания."
           },
           "start_date": {
             "type": "string",
             "format": "date",
             "nullable": true,
-            "description": "Обязателен при frequency_type!=as_needed, иначе null."
+            "description": "null только при as_needed."
           },
           "end_date": {
             "type": "string",
             "format": "date",
             "nullable": true,
-            "description": "Дата окончания курса; null = без даты окончания (бессрочно). Всегда null при frequency_type=as_needed."
+            "description": "Последний день курса; null — без даты окончания или as_needed."
+          },
+          "stages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MedicationStage"
+            },
+            "minItems": 1,
+            "maxItems": 6,
+            "nullable": true,
+            "description": "Этапы расписания; null только при as_needed."
+          },
+          "finished_on": {
+            "type": "string",
+            "format": "date",
+            "nullable": true,
+            "description": "Дата, которой пользователь завершил приём досрочно или вручную."
+          },
+          "is_completed": {
+            "type": "boolean",
+            "description": "Курс завершён: задан finished_on либо end_date раньше текущей даты в поясе tz."
+          },
+          "next_dose": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "description": "Ближайший момент расписания (с учётом этапов) не раньше текущего в поясе tz, независимо от наличия набора. null — as_needed, завершённый курс, нет будущих моментов."
+          },
+          "last_intake_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "description": "Момент последнего неудалённого факта приёма."
+          },
+          "reminder_plan_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "description": "Настройки набора напоминаний; null, если набора нет."
+          },
+          "reminders": {
+            "$ref": "#/components/schemas/MedicationReminders"
+          },
+          "disease_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Связанные неудалённые болезни."
+          },
+          "vet_visit_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "description": "Визит, на котором назначено; null, если связи нет или визит удалён."
           },
           "note": {
             "type": "string",
             "maxLength": 1000,
             "nullable": true
           },
-          "next_dose": {
-            "type": "string",
-            "format": "date-time",
-            "nullable": true,
-            "description": "Минимальный момент (дата+время) расписания курса, который >= текущего момента, вычисленный по текущим frequency_type/weekdays/interval_days/times/start_date/end_date независимо от того, создан ли набор напоминаний (reminder_plan_id). null при frequency_type=as_needed или если весь рассчитанный график уже в прошлом. Даты и times расписания трактуются как местное время часового пояса из обязательного query-параметра tz."
-          },
           "files_count": {
-            "type": "integer",
-            "description": "Количество прикреплённых файлов курса лечения (0, если файлов нет)."
-          },
-          "reminder_plan_id": {
-            "type": "string",
-            "format": "uuid",
-            "nullable": true,
-            "description": "id настроек напоминания набора приёмов; null, если набора нет или его настроек уже нет (все напоминания закрыты либо набор удалён). Признак «есть набор напоминаний» — reminder_plan_id не null."
+            "type": "integer"
           },
           "author": {
             "allOf": [
@@ -10141,7 +11060,7 @@
         "required": [
           "name",
           "dosage",
-          "frequency_type"
+          "as_needed"
         ],
         "properties": {
           "name": {
@@ -10152,57 +11071,63 @@
             "type": "string",
             "maxLength": 100
           },
-          "frequency_type": {
-            "$ref": "#/components/schemas/MedicationFrequencyTypeEnum"
-          },
-          "weekdays": {
-            "type": "array",
-            "nullable": true,
-            "items": {
-              "type": "integer",
-              "minimum": 1,
-              "maximum": 7
-            }
-          },
-          "interval_days": {
-            "type": "integer",
-            "nullable": true,
-            "minimum": 2,
-            "maximum": 365
-          },
-          "times": {
-            "type": "array",
-            "nullable": true,
-            "maxItems": 4,
-            "items": {
-              "$ref": "#/components/schemas/MedicationTimeSlot"
-            }
+          "as_needed": {
+            "type": "boolean"
           },
           "start_date": {
             "type": "string",
             "format": "date",
-            "nullable": true
+            "nullable": true,
+            "description": "Обязателен при as_needed=false, при as_needed=true не передаётся."
+          },
+          "stages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MedicationStage"
+            },
+            "minItems": 1,
+            "maxItems": 6,
+            "nullable": true,
+            "description": "Обязательны при as_needed=false, при as_needed=true не передаются."
           },
           "end_date": {
             "type": "string",
             "format": "date",
-            "nullable": true
+            "nullable": true,
+            "description": "Не раньше первого дня последнего этапа."
           },
           "note": {
             "type": "string",
             "maxLength": 1000,
             "nullable": true
           },
+          "disease_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "maxItems": 10,
+            "uniqueItems": true,
+            "description": "Болезни того же питомца."
+          },
+          "vet_visit_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "description": "Визит того же питомца, на котором назначено."
+          },
           "add_reminders": {
             "type": "boolean",
             "default": false,
-            "description": "Создать набор напоминаний сразу при создании курса. Недопустимо при frequency_type=as_needed."
+            "description": "Создать набор напоминаний сразу; недопустимо при as_needed."
           }
         }
       },
       "UpdateMedicationRequest": {
         "title": "UpdateMedicationRequest",
         "type": "object",
+        "description": "Частичное обновление. Изменение as_needed/start_date/end_date/stages очищает finished_on.",
         "properties": {
           "name": {
             "type": "string",
@@ -10212,51 +11137,56 @@
             "type": "string",
             "maxLength": 100
           },
-          "frequency_type": {
-            "$ref": "#/components/schemas/MedicationFrequencyTypeEnum"
-          },
-          "weekdays": {
-            "type": "array",
-            "nullable": true,
-            "items": {
-              "type": "integer",
-              "minimum": 1,
-              "maximum": 7
-            }
-          },
-          "interval_days": {
-            "type": "integer",
-            "nullable": true,
-            "minimum": 2,
-            "maximum": 365
-          },
-          "times": {
-            "type": "array",
-            "nullable": true,
-            "maxItems": 4,
-            "items": {
-              "$ref": "#/components/schemas/MedicationTimeSlot"
-            }
+          "as_needed": {
+            "type": "boolean"
           },
           "start_date": {
             "type": "string",
             "format": "date",
             "nullable": true
           },
+          "stages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MedicationStage"
+            },
+            "minItems": 1,
+            "maxItems": 6,
+            "nullable": true,
+            "description": "Передаётся целиком."
+          },
           "end_date": {
             "type": "string",
             "format": "date",
-            "nullable": true
+            "nullable": true,
+            "description": "Переданный null убирает дату окончания; отсутствие поля — не менять."
           },
           "note": {
             "type": "string",
             "maxLength": 1000,
-            "nullable": true
+            "nullable": true,
+            "description": "\"\" очищает."
+          },
+          "disease_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "maxItems": 10,
+            "uniqueItems": true,
+            "nullable": true,
+            "description": "Отсутствие или null — не менять; [] — убрать все болезни."
+          },
+          "vet_visit_id": {
+            "type": "string",
+            "nullable": true,
+            "description": "uuid визита; \"\" — убрать связь; отсутствие или null — не менять."
           },
           "regenerate_reminders": {
             "type": "boolean",
             "default": false,
-            "description": "Если поля расписания меняются и у курса есть набор напоминаний (reminder_plan_id) — true применяет новое расписание к настройкам набора (жёсткое удаление будущих незавершённых напоминаний + создание новых), false/отсутствие — сохраняет набор как есть. При переходе в frequency_type=as_needed при наличии набора обязателен true (набор удаляется целиком)."
+            "description": "Если расписание изменено и набор есть: true — будущие незавершённые напоминания пересоздаются, false — набор не меняется. При переходе на as_needed с набором обязателен true."
           }
         }
       },
@@ -10270,6 +11200,20 @@
           "id": {
             "type": "string",
             "format": "uuid"
+          }
+        }
+      },
+      "FinishMedicationRequest": {
+        "title": "FinishMedicationRequest",
+        "type": "object",
+        "required": [
+          "date"
+        ],
+        "properties": {
+          "date": {
+            "type": "string",
+            "format": "date",
+            "description": "Дата окончания приёма: не позже сегодняшней в поясе tz и не раньше start_date."
           }
         }
       },
@@ -10411,6 +11355,23 @@
           "status": {
             "$ref": "#/components/schemas/DiseaseStatusEnum"
           },
+          "is_chronic": {
+            "type": "boolean",
+            "default": false
+          },
+          "resolved_date": {
+            "type": "string",
+            "format": "date",
+            "nullable": true
+          },
+          "history": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DiseaseStateChange"
+            },
+            "nullable": true,
+            "description": "История изменений состояния."
+          },
           "note": {
             "type": "string",
             "maxLength": 1000,
@@ -10440,6 +11401,12 @@
             "type": "string",
             "format": "date"
           },
+          "visit_time": {
+            "type": "string",
+            "format": "time",
+            "nullable": true,
+            "description": "HH:MM[:SS]"
+          },
           "reason": {
             "type": "string",
             "maxLength": 200
@@ -10449,10 +11416,52 @@
             "maxLength": 200,
             "nullable": true
           },
+          "cost": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 10000000,
+            "nullable": true,
+            "description": "Стоимость; валюта не хранится."
+          },
           "note": {
             "type": "string",
             "maxLength": 1000,
             "nullable": true
+          },
+          "disease_local_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 10,
+            "uniqueItems": true,
+            "nullable": true,
+            "description": "local_id из diseases[] того же питомца."
+          },
+          "previous_visit_local_id": {
+            "type": "string",
+            "nullable": true,
+            "description": "local_id из vet_visits[] того же питомца."
+          },
+          "reminder_plan_local_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 3,
+            "uniqueItems": true,
+            "nullable": true,
+            "description": "local_id из reminder_plans[] (type=vet_visit, once); после импорта source=vet_visit."
+          },
+          "completed_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "event_local_id": {
+            "type": "string",
+            "nullable": true,
+            "description": "local_id факта из events[] (type=vet_visit) того же питомца; только вместе с completed_at."
           }
         }
       },
@@ -10506,7 +11515,7 @@
           "pet_local_id",
           "name",
           "dosage",
-          "frequency_type"
+          "as_needed"
         ],
         "properties": {
           "local_id": {
@@ -10525,41 +11534,52 @@
             "type": "string",
             "maxLength": 100
           },
-          "frequency_type": {
-            "$ref": "#/components/schemas/MedicationFrequencyTypeEnum"
-          },
-          "weekdays": {
-            "type": "array",
-            "nullable": true,
-            "items": {
-              "type": "integer",
-              "minimum": 1,
-              "maximum": 7
-            }
-          },
-          "interval_days": {
-            "type": "integer",
-            "nullable": true,
-            "minimum": 2,
-            "maximum": 365
-          },
-          "times": {
-            "type": "array",
-            "nullable": true,
-            "maxItems": 4,
-            "items": {
-              "$ref": "#/components/schemas/MedicationTimeSlot"
-            }
+          "as_needed": {
+            "type": "boolean"
           },
           "start_date": {
             "type": "string",
             "format": "date",
             "nullable": true
           },
+          "stages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MedicationStage"
+            },
+            "minItems": 1,
+            "maxItems": 6,
+            "nullable": true,
+            "description": "Обязательны при as_needed=false."
+          },
           "end_date": {
             "type": "string",
             "format": "date",
             "nullable": true
+          },
+          "finished_on": {
+            "type": "string",
+            "format": "date",
+            "nullable": true
+          },
+          "reminders_enabled": {
+            "type": "boolean",
+            "default": false
+          },
+          "disease_local_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 10,
+            "uniqueItems": true,
+            "nullable": true,
+            "description": "local_id из diseases[] того же питомца."
+          },
+          "vet_visit_local_id": {
+            "type": "string",
+            "nullable": true,
+            "description": "local_id из vet_visits[] того же питомца."
           },
           "note": {
             "type": "string",
@@ -10701,7 +11721,7 @@
           "plan_source_title": {
             "type": "string",
             "nullable": true,
-            "description": "Название лекарства либо вакцинации; null при plan_source=manual. Присутствует только при item_type=reminder."
+            "description": "Название лекарства или вакцинации либо причина визита; null при plan_source=manual. Присутствует только при item_type=reminder."
           },
           "plan_unclosed_count": {
             "type": "integer",
@@ -10766,9 +11786,10 @@
           "manual",
           "medication",
           "vaccination",
-          "vaccination_extra"
+          "vaccination_extra",
+          "vet_visit"
         ],
-        "description": "Источник настроек: manual — создано пользователем; medication — набор напоминаний лекарства; vaccination — напоминание на дату и время следующей вакцинации; vaccination_extra — дополнительное напоминание вакцинации."
+        "description": "Источник настроек: manual — создано пользователем; medication — набор напоминаний лекарства; vaccination — напоминание на дату и время следующей вакцинации; vaccination_extra — дополнительное напоминание вакцинации. vet_visit — напоминание запланированного визита к ветеринару."
       },
       "ReminderPlanRequest": {
         "title": "ReminderPlanRequest",
@@ -11065,12 +12086,12 @@
             "type": "string",
             "format": "uuid",
             "nullable": true,
-            "description": "medication.id либо vaccination.id; null при source=manual."
+            "description": "medication.id, vaccination.id либо vet_visit.id; null при source=manual."
           },
           "source_title": {
             "type": "string",
             "nullable": true,
-            "description": "Название лекарства либо вакцинации; null при source=manual."
+            "description": "Название лекарства или вакцинации либо причина визита; null при source=manual."
           },
           "reminders": {
             "type": "array",
@@ -11350,6 +12371,13 @@
             "minimum": 0,
             "maximum": 14,
             "description": "0 — само напоминание; 1…14 — его повтор (id и plan_id те же, remind_at — момент повтора). Повторы существуют, пока напоминание на следующую вакцинацию с повтором не закрыто."
+          },
+          "remaining_after": {
+            "type": "integer",
+            "nullable": true,
+            "minimum": 0,
+            "maximum": 5,
+            "description": "У напоминаний лекарства, расписание которого продолжается дальше созданных напоминаний, — число незавершённых напоминаний набора после этого, если оно не больше 5; иначе и у прочих — null."
           }
         }
       },
@@ -11526,7 +12554,7 @@
             "minItems": 1,
             "maxItems": 10,
             "uniqueItems": true,
-            "description": "От 1 до 10 различных значений; каждое должно совпадать с одним из pets[].local_id этого же запроса. Для настроек, связанных с лекарством или вакцинацией, — ровно одно значение.",
+            "description": "От 1 до 10 различных значений; каждое должно совпадать с одним из pets[].local_id этого же запроса. Для настроек, связанных с лекарством, вакцинацией или визитом, — ровно одно значение.",
             "items": {
               "type": "string"
             }
@@ -12466,7 +13494,7 @@
         "name": "tz",
         "in": "query",
         "required": true,
-        "description": "Часовой пояс клиента — имя IANA (например, Europe/Moscow). Обязателен: значения по умолчанию нет. Календарные даты и время суток запроса/курса (administered_date, next_date, administered_time, next_time у прививок; start_date, end_date, times у курсов лекарств) трактуются как местное время этого пояса: связанные напоминания создаются/переносятся на соответствующий момент времени, next_dose вычисляется так же. Отсутствующий tz, неизвестное имя пояса и значение Local — 400 VALIDATION_ERROR.",
+        "description": "Часовой пояс клиента — имя IANA (например, Europe/Moscow). Обязателен: значения по умолчанию нет. Календарные даты и время суток запроса и записи (administered_date, next_date, administered_time, next_time у прививок; start_date, end_date, times этапов у лекарств; visit_date, visit_time и напоминания у визитов) трактуются как местное время этого пояса; в нём же определяется «сегодня». Отсутствующий tz, неизвестное имя пояса и значение Local — 400 VALIDATION_ERROR.",
         "schema": {
           "type": "string",
           "example": "Europe/Moscow"

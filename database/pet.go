@@ -24,13 +24,13 @@ func InsertPet(userID string, req models.CreatePetRequest) (uuid.UUID, error) {
 func insertPetWith(exec dbExecutor, userID string, req models.CreatePetRequest) (uuid.UUID, error) {
 	query := `
         INSERT INTO pet (
-            user_id, breed, name, species, birth_date, gender, color, sterilized, habitation, notes, deleted_at, body_condition,
+            user_id, breed, name, species, birth_date, gender, color, sterilized, habitation, notes, deleted_at,
             microchipped, microchip_number, ringed, ring_number, uv_lamp_required, water_type, enclosure_volume_l, group_size,
             breed_custom
         ) VALUES (
-            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
-            $13, $14, $15, $16, $17, $18, $19, $20,
-            $21
+            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
+            $12, $13, $14, $15, $16, $17, $18, $19,
+            $20
         ) RETURNING id
     `
 
@@ -67,13 +67,6 @@ func insertPetWith(exec dbExecutor, userID string, req models.CreatePetRequest) 
 	}
 
 	deletedAt := sql.NullTime{Valid: false}
-
-	var bodyCondition sql.NullString
-	if req.BodyCondition != nil {
-		bodyCondition = sql.NullString{String: *req.BodyCondition, Valid: true}
-	} else {
-		bodyCondition = sql.NullString{Valid: false}
-	}
 
 	var microchipped sql.NullBool
 	if req.Microchipped != nil {
@@ -135,7 +128,7 @@ func insertPetWith(exec dbExecutor, userID string, req models.CreatePetRequest) 
 
 	err := exec.QueryRow(
 		query,
-		userID, req.Breed, req.Name, req.Species, birthDate, gender, req.Color, sterilized, habitat, req.Notes, deletedAt, bodyCondition,
+		userID, req.Breed, req.Name, req.Species, birthDate, gender, req.Color, sterilized, habitat, req.Notes, deletedAt,
 		microchipped, microchipNumber, ringed, ringNumber, uvLampRequired, waterType, enclosureVolumeL, groupSize,
 		models.NormalizeBreedCustom(req.BreedCustom),
 	).Scan(&newID)
@@ -240,7 +233,7 @@ func GetAccessiblePetsByUserID(userID string) ([]models.PetDB, error) {
 func GetPetForUser(petID uuid.UUID, userID string) (*models.PetIdResponse, error) {
 	query := `
 	SELECT p.id, p.name, p.gender, p.species, p.birth_date, p.color, p.sterilized,
-	       p.habitation, p.notes, p.deleted_at, p.breed, p.body_condition,
+	       p.habitation, p.notes, p.deleted_at, p.breed,
 	       p.microchipped, p.microchip_number, p.ringed, p.ring_number,
 	       p.uv_lamp_required, p.water_type, p.enclosure_volume_l, p.group_size,
 	       CASE WHEN p.user_id = $2 THEN 'owner' ELSE pa.role END,
@@ -270,7 +263,6 @@ func GetPetForUser(petID uuid.UUID, userID string) (*models.PetIdResponse, error
 		&petDB.Notes,
 		&petDB.DeletedAt,
 		&petDB.Breed,
-		&petDB.BodyCondition,
 		&petDB.Microchipped,
 		&petDB.MicrochipNumber,
 		&petDB.Ringed,
@@ -331,10 +323,6 @@ func GetPetForUser(petID uuid.UUID, userID string) (*models.PetIdResponse, error
 
 	if petDB.BreedCustom.Valid {
 		pet.BreedCustom = &petDB.BreedCustom.String
-	}
-
-	if petDB.BodyCondition.Valid {
-		pet.BodyCondition = &petDB.BodyCondition.String
 	}
 
 	applyPetProfileFields(&pet, &petDB)
@@ -478,18 +466,9 @@ func UpdatePet(petID uuid.UUID, req models.UpdatePetRequest) error {
 		}
 	}
 
-	if req.BodyCondition != nil {
-		if *req.BodyCondition == "" {
-			add("body_condition", sql.NullString{Valid: false})
-		} else {
-			add("body_condition", *req.BodyCondition)
-		}
-	}
-
 	// Профильные поля питомца по видам (см. «Профильные поля питомца по
 	// видам», «Редактирование питомца — Backend»): булевы поля — обычные
-	// *bool; microchip_number/ring_number следуют соглашению body_condition
-	// (пустая строка очищает); water_type/enclosure_volume_l/group_size
+	// *bool; microchip_number/ring_number очищаются пустой строкой; water_type/enclosure_volume_l/group_size
 	// различают "ключ отсутствует" (req.* == nil, ничего не делаем) от
 	// "явный null" (Clear*-флаг, заполненный
 	// UpdatePetRequest.ApplyExplicitNullClears в хендлере) — очищаем поле.
@@ -623,6 +602,9 @@ func DeletePet(petID uuid.UUID, userID string) (orphanObjectKeys []string, err e
 		if err := endPetAccessOnDeleteWith(tx, petID); err != nil {
 			return err
 		}
+		if err := DisableMedicationRemindersByPetWith(tx, petID); err != nil {
+			return err
+		}
 		orphanObjectKeys, err = UnlinkPetFromReminderPlansWith(tx, petID)
 		return err
 	})
@@ -656,7 +638,7 @@ func CheckPetFileAccess(petID uuid.UUID, userID string) (AccessCheck, error) {
 func GetPetById(petID uuid.UUID) (*models.PetIdDB, error) {
 	query := `
 	SELECT id, name, gender, species, birth_date, color, sterilized,
-	       habitation, notes, deleted_at, breed, body_condition,
+	       habitation, notes, deleted_at, breed,
 	       microchipped, microchip_number, ringed, ring_number,
 	       uv_lamp_required, water_type, enclosure_volume_l, group_size
 	FROM pet
@@ -676,7 +658,6 @@ func GetPetById(petID uuid.UUID) (*models.PetIdDB, error) {
 		&petDB.Notes,
 		&petDB.DeletedAt,
 		&petDB.Breed,
-		&petDB.BodyCondition,
 		&petDB.Microchipped,
 		&petDB.MicrochipNumber,
 		&petDB.Ringed,
