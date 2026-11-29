@@ -371,6 +371,37 @@ func ListClosedRemindMomentsWith(exec dbExecutor, planID uuid.UUID) (map[int64]b
 	return result, rows.Err()
 }
 
+// ListMarkedRemindMomentsWith возвращает по настройкам planIDs моменты
+// (unix-секунды) не раньше from, напоминания на которые уже отмечены
+// («выполнено» или «не выполнено»).
+func ListMarkedRemindMomentsWith(exec dbExecutor, planIDs []uuid.UUID, from time.Time) (map[uuid.UUID]map[int64]bool, error) {
+	result := make(map[uuid.UUID]map[int64]bool, len(planIDs))
+	if len(planIDs) == 0 {
+		return result, nil
+	}
+	rows, err := exec.Query(`
+		SELECT plan_id, remind_at FROM reminder
+		WHERE plan_id = ANY($1) AND close_reason IN ($2, $3) AND remind_at >= $4
+	`, pq.Array(planIDs), models.ReminderCloseDone, models.ReminderCloseSkipped, from.UTC())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var planID uuid.UUID
+		var at time.Time
+		if err := rows.Scan(&planID, &at); err != nil {
+			return nil, err
+		}
+		if result[planID] == nil {
+			result[planID] = make(map[int64]bool)
+		}
+		result[planID][at.Unix()] = true
+	}
+	return result, rows.Err()
+}
+
 // CountOpenRemindersWith возвращает число незавершённых напоминаний настроек.
 func CountOpenRemindersWith(exec dbExecutor, planID uuid.UUID) (int, error) {
 	var count int

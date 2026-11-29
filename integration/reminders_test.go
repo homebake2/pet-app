@@ -10,6 +10,7 @@ package integration
 import (
 	"fmt"
 	"net/http"
+	"net/url"
 	"testing"
 	"time"
 
@@ -531,6 +532,37 @@ func TestReminderPlan_DeleteAndOwnership(t *testing.T) {
 }
 
 // --- G. POST /reminders/{id}/complete ---
+
+// Сегодняшнее напоминание отмечается досрочно: факт получает момент отметки,
+// а не будущий момент напоминания.
+func TestReminder_CompleteEarlyToday(t *testing.T) {
+	resetDB(t)
+	tokens := registerUser(t, uniqueLogin(t), "password123")
+	petID := createPet(t, tokens.AccessToken, "Барсик")
+	plan := createPlan(t, tokens.AccessToken, map[string]any{
+		"pet_ids": []string{petID}, "type": "weight", "value": map[string]any{"amount": 4.2},
+		"frequency_type": "daily", "times": []string{"08:00"},
+		"start_date": futureDate(1), "end_date": futureDate(2),
+	})
+	reminderID := plan.Reminders[0].ID
+	_, err := database.DB.Exec(`UPDATE reminder SET remind_at = now() + interval '1 hour' WHERE id = $1`, reminderID)
+	require.NoError(t, err)
+
+	// Пояс, где сейчас около полудня: «через час» остаётся сегодняшним днём
+	// в любое время запуска. У зон Etc/GMT знак обратный.
+	tz := fmt.Sprintf("Etc/GMT%+d", time.Now().UTC().Hour()-12)
+	before := time.Now().UTC().Add(-time.Minute)
+
+	badZone := doRequest(t, http.MethodPost, "/reminders/"+reminderID+"/complete?tz=Nowhere/City", map[string]any{"done": true}, tokens.AccessToken)
+	require.Equal(t, http.StatusBadRequest, badZone.status)
+
+	done := doRequest(t, http.MethodPost, "/reminders/"+reminderID+"/complete?tz="+url.QueryEscape(tz), map[string]any{"done": true}, tokens.AccessToken)
+	require.Equalf(t, http.StatusOK, done.status, "%s", done.body)
+
+	var factDate time.Time
+	require.NoError(t, database.DB.QueryRow(`SELECT e.date_time FROM event e JOIN reminder r ON r.fact_event_id = e.id WHERE r.id = $1`, reminderID).Scan(&factDate))
+	require.True(t, factDate.After(before) && !factDate.After(time.Now().UTC().Add(time.Minute)), "%s", factDate)
+}
 
 func TestReminder_CompleteDoneCreatesFactAndClosesReminder(t *testing.T) {
 	resetDB(t)

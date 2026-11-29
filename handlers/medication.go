@@ -94,6 +94,10 @@ func medicationResponses(userID string, petID uuid.UUID, items []models.Medicati
 	if err != nil {
 		return nil, err
 	}
+	marked, err := database.ListMarkedRemindMomentsWith(database.DB, planIDs, now)
+	if err != nil {
+		return nil, err
+	}
 	local := now.In(loc)
 	dayStart := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, loc)
 	intakes, err := database.GetIntakeStats(ids, dayStart, dayStart.AddDate(0, 0, 1))
@@ -132,7 +136,7 @@ func medicationResponses(userID string, petID uuid.UUID, items []models.Medicati
 			CreatedAt:  m.CreatedAt.UTC().Format(time.RFC3339),
 			Author:     authors[m.ID],
 		}
-		if next := medicationNextDose(m, loc, now); next != nil {
+		if next := medicationNextDose(m, loc, now, marked[m.ReminderPlanID.UUID]); next != nil {
 			s := next.UTC().Format(time.RFC3339)
 			resp.NextDose = &s
 		}

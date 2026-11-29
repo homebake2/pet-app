@@ -1031,6 +1031,19 @@ func DeleteReminderHandler(w http.ResponseWriter, r *http.Request, reminderID uu
 // G. POST /reminders/{id}/complete
 // ---------------------------------------------------------------------------
 
+// reminderMarkable — можно ли отметить напоминание: наступившее — всегда,
+// ещё не наступившее — только сегодняшнее (в поясе loc) из настроек manual и
+// medication; напоминания вакцинации и визита досрочно не отмечаются.
+func reminderMarkable(source string, remindAt time.Time, loc *time.Location, now time.Time) bool {
+	if !remindAt.After(now) {
+		return true
+	}
+	if source != models.ReminderSourceManual && source != models.ReminderSourceMedication {
+		return false
+	}
+	return localDateKey(remindAt, loc) == localDateKey(now, loc)
+}
+
 // CompleteReminderHandler обрабатывает POST /reminders/{id}/complete —
 // закрывает прошедшее напоминание как «выполнено» (создаётся факт) либо «не
 // выполнено».
@@ -1050,6 +1063,15 @@ func CompleteReminderHandler(w http.ResponseWriter, r *http.Request, reminderID 
 		return
 	}
 	done := *req.Done
+
+	// Пояс устройства необязателен: клиенты, не передающие его, отмечают по
+	// поясу настроек.
+	var deviceLoc *time.Location
+	if r.URL.Query().Get("tz") != "" {
+		if deviceLoc, ok = parseTimeZoneParam(w, r); !ok {
+			return
+		}
+	}
 
 	var factEventID uuid.NullUUID
 	var orphanKeys []string
@@ -1073,7 +1095,11 @@ func CompleteReminderHandler(w http.ResponseWriter, r *http.Request, reminderID 
 		}
 
 		now := time.Now().UTC()
-		if reminder.RemindAt.After(now) {
+		loc := deviceLoc
+		if loc == nil {
+			loc = planLocation(full.Plan, time.UTC)
+		}
+		if !reminderMarkable(full.Plan.Source, reminder.RemindAt, loc, now) {
 			return newReminderHTTPError(http.StatusConflict, openapi.CONFLICT, "Напоминание ещё не наступило")
 		}
 
@@ -1104,8 +1130,14 @@ func CompleteReminderHandler(w http.ResponseWriter, r *http.Request, reminderID 
 			}
 			// Один факт, привязанный к видимым питомцам настроек на момент
 			// отметки.
+			// Досрочно отмеченное произошло в момент отметки: факт не
+			// бывает в будущем.
+			factDate := reminder.RemindAt
+			if factDate.After(now) {
+				factDate = now
+			}
 			eventID, err := database.InsertEventWith(tx, userID, petIDsOf(full.Pets), models.EventFields{
-				Date:         reminder.RemindAt.UTC().Format(time.RFC3339),
+				Date:         factDate.UTC().Format(time.RFC3339),
 				Type:         full.Plan.Type,
 				Notes:        notes,
 				Value:        factValue,

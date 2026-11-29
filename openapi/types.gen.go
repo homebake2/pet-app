@@ -4117,6 +4117,9 @@ type GetReminderParams struct {
 
 // PostReminderCompleteParams defines parameters for PostReminderComplete.
 type PostReminderCompleteParams struct {
+	// Tz Часовой пояс IANA устройства, по нему определяется «сегодня» для досрочной отметки; без него берётся пояс настроек. Неизвестное имя пояса и значение Local — 400.
+	Tz *string `form:"tz,omitempty" json:"tz,omitempty"`
+
 	// XAppVersion Версия мобильного приложения в формате MAJOR.MINOR.PATCH; приложение отправляет её в каждом запросе. Используется только для диагностики (лог, тег Sentry): отсутствие или некорректное значение не приводят к ошибке и не меняют ответ.
 	XAppVersion *AppVersion `json:"X-App-Version,omitempty"`
 }

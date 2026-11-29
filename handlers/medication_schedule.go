@@ -135,15 +135,16 @@ func medicationIsCompleted(m models.MedicationDB, loc *time.Location, now time.T
 }
 
 // medicationNextDose — ближайший момент расписания не раньше now независимо от
-// набора напоминаний; nil у «по необходимости», завершённого курса и без
+// набора напоминаний, кроме уже отмеченных моментов marked (приём могли
+// отметить досрочно); nil у «по необходимости», завершённого курса и без
 // будущих моментов.
-func medicationNextDose(m models.MedicationDB, loc *time.Location, now time.Time) *time.Time {
+func medicationNextDose(m models.MedicationDB, loc *time.Location, now time.Time, marked map[int64]bool) *time.Time {
 	if medicationIsCompleted(m, loc, now) {
 		return nil
 	}
 	// Моменты расписания кратны секунде, поэтому «не раньше now» — это
 	// «строго позже now без одной наносекунды».
-	moments := medicationMoments(m.MedicationSchedule, loc, now.Add(-time.Nanosecond), nil, 1)
+	moments := medicationMoments(m.MedicationSchedule, loc, now.Add(-time.Nanosecond), marked, 1)
 	if len(moments) == 0 {
 		return nil
 	}

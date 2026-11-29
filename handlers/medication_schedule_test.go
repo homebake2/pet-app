@@ -161,13 +161,37 @@ func TestMedicationNextDose(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			assert.Equal(t, c.want, format(medicationNextDose(c.m, c.loc, mustRFC3339(c.now))))
+			assert.Equal(t, c.want, format(medicationNextDose(c.m, c.loc, mustRFC3339(c.now), nil)))
 		})
 	}
 
 	finished := daily("2024-01-01", "", "08:00")
 	finished.FinishedOn = sql.NullTime{Time: mustParseDate(t, "2024-06-14"), Valid: true}
-	assert.Nil(t, medicationNextDose(finished, time.UTC, mustRFC3339("2024-06-15T00:00:00Z")))
+	assert.Nil(t, medicationNextDose(finished, time.UTC, mustRFC3339("2024-06-15T00:00:00Z"), nil))
+
+	// Досрочно отмеченный приём следующим не считается.
+	twice := daily("2024-01-01", "", "08:00", "20:00")
+	marked := map[int64]bool{mustRFC3339("2024-06-15T20:00:00Z").Unix(): true}
+	assert.Equal(t, "2024-06-16T08:00:00Z",
+		format(medicationNextDose(twice, time.UTC, mustRFC3339("2024-06-15T10:00:00Z"), marked)))
+}
+
+func TestReminderMarkable(t *testing.T) {
+	moscow, ok := loadTimeZone("Europe/Moscow")
+	require.True(t, ok)
+	now := mustRFC3339("2024-06-15T10:00:00Z")
+	laterToday := mustRFC3339("2024-06-15T18:00:00Z")
+
+	assert.True(t, reminderMarkable(models.ReminderSourceVaccination, now.Add(-time.Hour), time.UTC, now))
+	assert.True(t, reminderMarkable(models.ReminderSourceManual, laterToday, time.UTC, now))
+	assert.True(t, reminderMarkable(models.ReminderSourceMedication, laterToday, time.UTC, now))
+	assert.False(t, reminderMarkable(models.ReminderSourceVaccination, laterToday, time.UTC, now))
+	assert.False(t, reminderMarkable(models.ReminderSourceVaccinationExtra, laterToday, time.UTC, now))
+	assert.False(t, reminderMarkable(models.ReminderSourceVetVisit, laterToday, time.UTC, now))
+	// 22:00 UTC — уже следующий день по Москве.
+	nextLocalDay := mustRFC3339("2024-06-15T22:00:00Z")
+	assert.True(t, reminderMarkable(models.ReminderSourceManual, nextLocalDay, time.UTC, now))
+	assert.False(t, reminderMarkable(models.ReminderSourceManual, nextLocalDay, moscow, now))
 }
 
 func TestMedicationIsCompleted(t *testing.T) {
