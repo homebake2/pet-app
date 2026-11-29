@@ -299,29 +299,40 @@ func ListOpenReminderMomentsWith(exec dbExecutor, planIDs []uuid.UUID) (map[uuid
 	return result, rows.Err()
 }
 
-// GetLastIntakeTimes возвращает момент последнего неудалённого факта приёма
-// каждого лекарства.
-func GetLastIntakeTimes(medicationIDs []uuid.UUID) (map[uuid.UUID]time.Time, error) {
-	result := make(map[uuid.UUID]time.Time, len(medicationIDs))
+// IntakeStats — факты приёма одного лекарства.
+type IntakeStats struct {
+	// Last — момент последнего неудалённого факта приёма.
+	Last time.Time
+	// InDay — число неудалённых фактов приёма в пределах переданных суток.
+	InDay int
+}
+
+// GetIntakeStats возвращает сведения о неудалённых фактах приёма каждого
+// лекарства; сутки — полуинтервал [dayStart, dayEnd). Лекарств без фактов в
+// результате нет.
+func GetIntakeStats(medicationIDs []uuid.UUID, dayStart, dayEnd time.Time) (map[uuid.UUID]IntakeStats, error) {
+	result := make(map[uuid.UUID]IntakeStats, len(medicationIDs))
 	if len(medicationIDs) == 0 {
 		return result, nil
 	}
 	rows, err := DB.Query(`
-		SELECT medication_id, MAX(date_time) FROM event
+		SELECT medication_id, MAX(date_time),
+		       COUNT(*) FILTER (WHERE date_time >= $2 AND date_time < $3)
+		FROM event
 		WHERE medication_id = ANY($1) AND type = 'medication' AND deleted_at IS NULL
 		GROUP BY medication_id
-	`, pq.Array(medicationIDs))
+	`, pq.Array(medicationIDs), dayStart, dayEnd)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var id uuid.UUID
-		var at time.Time
-		if err := rows.Scan(&id, &at); err != nil {
+		var stats IntakeStats
+		if err := rows.Scan(&id, &stats.Last, &stats.InDay); err != nil {
 			return nil, err
 		}
-		result[id] = at
+		result[id] = stats
 	}
 	return result, rows.Err()
 }

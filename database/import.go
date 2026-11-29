@@ -273,6 +273,7 @@ func ImportLocalData(userID string, req models.ImportLocalDataRequest) (result m
 	// та же схема, что и pets/events выше (local_id -> серверный id); ссылки
 	// между записями разрешаются по этим отображениям в той же транзакции.
 	vaccinationLocalIDToServerID := make(map[string]uuid.UUID, len(req.Vaccinations))
+	batchIDs := make(map[string]uuid.UUID)
 	for _, v := range req.Vaccinations {
 		petID, ok := localIDToServerID[v.PetLocalID]
 		if !ok {
@@ -284,32 +285,14 @@ func ImportLocalData(userID string, req models.ImportLocalDataRequest) (result m
 			err = lookupErr
 			return result, err
 		}
-		var nextPlanID uuid.NullUUID
-		if v.NextReminderPlanLocalID != nil && *v.NextReminderPlanLocalID != "" {
-			serverID, found := planLocalIDToServerID[*v.NextReminderPlanLocalID]
+		var reminderPlanID uuid.NullUUID
+		if v.ReminderPlanLocalID != nil && *v.ReminderPlanLocalID != "" {
+			serverID, found := planLocalIDToServerID[*v.ReminderPlanLocalID]
 			if !found {
-				err = fmt.Errorf("import: next_reminder_plan_local_id %q не найден среди перенесённых настроек напоминаний (vaccination)", *v.NextReminderPlanLocalID)
+				err = fmt.Errorf("import: reminder_plan_local_id %q не найден среди перенесённых настроек напоминаний (vaccination)", *v.ReminderPlanLocalID)
 				return result, err
 			}
-			nextPlanID = uuid.NullUUID{UUID: serverID, Valid: true}
-		}
-		var completedAt sql.NullTime
-		if v.CompletedAt != nil && *v.CompletedAt != "" {
-			var completed time.Time
-			completed, err = time.Parse(time.RFC3339, *v.CompletedAt)
-			if err != nil {
-				return result, err
-			}
-			completedAt = sql.NullTime{Time: completed.UTC(), Valid: true}
-		}
-		var completedOn sql.NullTime
-		completedOn, err = nullableDate(v.CompletedOn)
-		if err != nil {
-			return result, err
-		}
-		if completedAt.Valid && !completedOn.Valid {
-			completedDay := completedAt.Time.UTC()
-			completedOn = sql.NullTime{Time: time.Date(completedDay.Year(), completedDay.Month(), completedDay.Day(), 0, 0, 0, 0, time.UTC), Valid: true}
+			reminderPlanID = uuid.NullUUID{UUID: serverID, Valid: true}
 		}
 		var insert VaccinationInsert
 		insert, err = VaccinationInsertFromRequest(petID, userID, v.ToCreateVaccinationRequest())
@@ -317,16 +300,28 @@ func ImportLocalData(userID string, req models.ImportLocalDataRequest) (result m
 			return result, err
 		}
 		insert.AdministeredEventID = administeredEventID
-		insert.NextPlanID = nextPlanID
-		insert.CompletedAt = completedAt
-		insert.CompletedOn = completedOn
+		insert.ReminderPlanID = reminderPlanID
+		if v.BatchID != nil && *v.BatchID != "" {
+			serverBatch, found := batchIDs[*v.BatchID]
+			if !found {
+				serverBatch = uuid.New()
+				batchIDs[*v.BatchID] = serverBatch
+			}
+			insert.BatchID = uuid.NullUUID{UUID: serverBatch, Valid: true}
+		}
+		if v.ReminderSnapshot != nil {
+			insert.ReminderSnapshot, err = json.Marshal(v.ReminderSnapshot)
+			if err != nil {
+				return result, err
+			}
+		}
 		var vaccinationID uuid.UUID
 		vaccinationID, err = InsertVaccinationWith(tx, insert)
 		if err != nil {
 			return result, err
 		}
-		if nextPlanID.Valid {
-			err = SetReminderPlanSourceWith(tx, nextPlanID.UUID, models.ReminderSourceVaccination, uuid.NullUUID{UUID: vaccinationID, Valid: true})
+		if reminderPlanID.Valid {
+			err = SetReminderPlanSourceWith(tx, reminderPlanID.UUID, models.ReminderSourceVaccination, uuid.NullUUID{UUID: vaccinationID, Valid: true})
 			if err != nil {
 				return result, err
 			}
@@ -349,8 +344,7 @@ func ImportLocalData(userID string, req models.ImportLocalDataRequest) (result m
 	}
 
 	// Связи «продолжение → предыдущая» разрешаются после вставки всех
-	// вакцинаций; предыдущая при переносе не закрывается — переносится
-	// состояние как есть.
+	// вакцинаций: переносится состояние как есть.
 	for _, v := range req.Vaccinations {
 		if v.PreviousVaccinationLocalID == nil || *v.PreviousVaccinationLocalID == "" {
 			continue
@@ -381,6 +375,23 @@ func ImportLocalData(userID string, req models.ImportLocalDataRequest) (result m
 		diseaseLocalIDToServerID[d.LocalID] = diseaseID
 	}
 
+	// Аллергии вставляются раньше визитов и лекарств, которые на них
+	// ссылаются.
+	allergyLocalIDToServerID := make(map[string]uuid.UUID, len(req.Allergies))
+	for _, a := range req.Allergies {
+		petID, ok := localIDToServerID[a.PetLocalID]
+		if !ok {
+			err = fmt.Errorf("import: pet_local_id %q не найден среди перенесённых питомцев (allergy)", a.PetLocalID)
+			return result, err
+		}
+		var allergyID uuid.UUID
+		allergyID, err = insertAllergyWith(tx, petID, userID, a.ToCreateAllergyRequest(), "")
+		if err != nil {
+			return result, err
+		}
+		allergyLocalIDToServerID[a.LocalID] = allergyID
+	}
+
 	vetVisitLocalIDToServerID := make(map[string]uuid.UUID, len(req.VetVisits))
 	for _, v := range req.VetVisits {
 		petID, ok := localIDToServerID[v.PetLocalID]
@@ -389,7 +400,7 @@ func ImportLocalData(userID string, req models.ImportLocalDataRequest) (result m
 			return result, err
 		}
 		var vetVisitID uuid.UUID
-		vetVisitID, err = importVetVisitWith(tx, petID, userID, v, eventLocalIDToServerID, planLocalIDToServerID, diseaseLocalIDToServerID)
+		vetVisitID, err = importVetVisitWith(tx, petID, userID, v, eventLocalIDToServerID, planLocalIDToServerID, diseaseLocalIDToServerID, allergyLocalIDToServerID)
 		if err != nil {
 			return result, err
 		}
@@ -410,21 +421,6 @@ func ImportLocalData(userID string, req models.ImportLocalDataRequest) (result m
 		}
 	}
 
-	allergyLocalIDToServerID := make(map[string]uuid.UUID, len(req.Allergies))
-	for _, a := range req.Allergies {
-		petID, ok := localIDToServerID[a.PetLocalID]
-		if !ok {
-			err = fmt.Errorf("import: pet_local_id %q не найден среди перенесённых питомцев (allergy)", a.PetLocalID)
-			return result, err
-		}
-		var allergyID uuid.UUID
-		allergyID, err = insertAllergyWith(tx, petID, userID, a.ToCreateAllergyRequest(), "")
-		if err != nil {
-			return result, err
-		}
-		allergyLocalIDToServerID[a.LocalID] = allergyID
-	}
-
 	medicationLocalIDToServerID := make(map[string]uuid.UUID, len(req.Medications))
 	for _, m := range req.Medications {
 		petID, ok := localIDToServerID[m.PetLocalID]
@@ -433,7 +429,7 @@ func ImportLocalData(userID string, req models.ImportLocalDataRequest) (result m
 			return result, err
 		}
 		var medicationID uuid.UUID
-		medicationID, err = importMedicationWith(tx, petID, userID, m, planLocalIDToServerID, diseaseLocalIDToServerID, vetVisitLocalIDToServerID)
+		medicationID, err = importMedicationWith(tx, petID, userID, m, planLocalIDToServerID, diseaseLocalIDToServerID, allergyLocalIDToServerID, vetVisitLocalIDToServerID)
 		if err != nil {
 			return result, err
 		}
@@ -700,9 +696,9 @@ func importDiseaseWith(tx dbExecutor, petID uuid.UUID, userID string, d models.I
 	return id, nil
 }
 
-// importVetVisitWith вставляет визит с его состоянием, фактом, болезнями и
+// importVetVisitWith вставляет визит с его состоянием, фактом, связями и
 // настройками напоминаний.
-func importVetVisitWith(tx dbExecutor, petID uuid.UUID, userID string, v models.ImportVetVisit, eventIDs, planIDs, diseaseIDs map[string]uuid.UUID) (uuid.UUID, error) {
+func importVetVisitWith(tx dbExecutor, petID uuid.UUID, userID string, v models.ImportVetVisit, eventIDs, planIDs, diseaseIDs, allergyIDs map[string]uuid.UUID) (uuid.UUID, error) {
 	insert, err := VetVisitInsertFromRequest(petID, userID, v.ToCreateVetVisitRequest())
 	if err != nil {
 		return uuid.Nil, err
@@ -732,6 +728,13 @@ func importVetVisitWith(tx dbExecutor, petID uuid.UUID, userID string, v models.
 	if err := VetVisitDiseaseLinks.InsertWith(tx, id, diseases); err != nil {
 		return uuid.Nil, err
 	}
+	allergies, err := resolveImportedIDs(allergyIDs, v.AllergyLocalIDs, "allergy_local_ids")
+	if err != nil {
+		return uuid.Nil, err
+	}
+	if err := VetVisitAllergyLinks.InsertWith(tx, id, allergies); err != nil {
+		return uuid.Nil, err
+	}
 	plans, err := resolveImportedIDs(planIDs, v.ReminderPlanLocalIDs, "reminder_plan_local_ids")
 	if err != nil {
 		return uuid.Nil, err
@@ -746,7 +749,7 @@ func importVetVisitWith(tx dbExecutor, petID uuid.UUID, userID string, v models.
 
 // importMedicationWith вставляет лекарство с его связями; набор напоминаний
 // переносится как есть, расписание не пересчитывается.
-func importMedicationWith(tx dbExecutor, petID uuid.UUID, userID string, m models.ImportMedication, planIDs, diseaseIDs, vetVisitIDs map[string]uuid.UUID) (uuid.UUID, error) {
+func importMedicationWith(tx dbExecutor, petID uuid.UUID, userID string, m models.ImportMedication, planIDs, diseaseIDs, allergyIDs, vetVisitIDs map[string]uuid.UUID) (uuid.UUID, error) {
 	asNeeded := m.AsNeeded != nil && *m.AsNeeded
 	startDate, err := nullableDate(m.StartDate)
 	if err != nil {
@@ -791,6 +794,13 @@ func importMedicationWith(tx dbExecutor, petID uuid.UUID, userID string, m model
 		return uuid.Nil, err
 	}
 	if err := MedicationDiseaseLinks.InsertWith(tx, id, diseases); err != nil {
+		return uuid.Nil, err
+	}
+	allergies, err := resolveImportedIDs(allergyIDs, m.AllergyLocalIDs, "allergy_local_ids")
+	if err != nil {
+		return uuid.Nil, err
+	}
+	if err := MedicationAllergyLinks.InsertWith(tx, id, allergies); err != nil {
 		return uuid.Nil, err
 	}
 	if m.ReminderPlanLocalID == nil || *m.ReminderPlanLocalID == "" {

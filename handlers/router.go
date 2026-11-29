@@ -51,6 +51,7 @@ func NewMux() *http.ServeMux {
 	// /vet-visits/{id}/complete и /medications/{id}/reminders|finish|resume.
 	// Точный путь /vaccinations/bulk выигрывает у поддерева /vaccinations/.
 	mux.HandleFunc("/vaccinations/bulk", CreateVaccinationBulkHandler)
+	mux.HandleFunc("/vaccinations/complete", CompleteVaccinationsHandler)
 	mux.HandleFunc("/vaccinations/", VaccinationByIDHandler)
 	mux.HandleFunc("/diseases/", DiseaseByIDHandler)
 	mux.HandleFunc("/vet-visits/", VetVisitByIDHandler)

@@ -16,6 +16,8 @@ const (
 	VetVisitMaxReminders = 3
 	// VetPassportMaxDiseaseLinks — максимум болезней у визита и у лекарства.
 	VetPassportMaxDiseaseLinks = 10
+	// VetPassportMaxAllergyLinks — максимум аллергий у визита и у лекарства.
+	VetPassportMaxAllergyLinks = 10
 )
 
 // VetVisitDB — строка vet_visit.
@@ -78,6 +80,7 @@ type CreateVetVisitRequest struct {
 	Cost       *float64                `json:"cost,omitempty"`
 	Note       *string                 `json:"note,omitempty"`
 	DiseaseIDs []string                `json:"disease_ids,omitempty"`
+	AllergyIDs []string                `json:"allergy_ids,omitempty"`
 	NewDisease *VetVisitNewDisease     `json:"new_disease,omitempty"`
 	Reminders  []VetVisitReminderInput `json:"reminders,omitempty"`
 	FollowUp   *VetVisitFollowUp       `json:"follow_up,omitempty"`
@@ -85,7 +88,7 @@ type CreateVetVisitRequest struct {
 
 // UpdateVetVisitRequest — тело PATCH /vet-visits/{id}. Отсутствующее поле не
 // меняется; visit_time, clinic и note очищаются "", cost — явным null.
-// DiseaseIDs и Reminders — полные новые списки (nil — не менять).
+// DiseaseIDs, AllergyIDs и Reminders — полные новые списки (nil — не менять).
 type UpdateVetVisitRequest struct {
 	VisitDate  *string                  `json:"visit_date,omitempty"`
 	VisitTime  *string                  `json:"visit_time,omitempty"`
@@ -94,6 +97,7 @@ type UpdateVetVisitRequest struct {
 	Cost       OptionalField[float64]   `json:"cost,omitzero"`
 	Note       *string                  `json:"note,omitempty"`
 	DiseaseIDs *[]string                `json:"disease_ids,omitempty"`
+	AllergyIDs *[]string                `json:"allergy_ids,omitempty"`
 	NewDisease *VetVisitNewDisease      `json:"new_disease,omitempty"`
 	Reminders  *[]VetVisitReminderInput `json:"reminders,omitempty"`
 	FollowUp   *VetVisitFollowUp        `json:"follow_up,omitempty"`
@@ -109,6 +113,7 @@ type VetVisitResponse struct {
 	Cost            *float64           `json:"cost"`
 	Note            *string            `json:"note,omitempty"`
 	DiseaseIDs      []string           `json:"disease_ids"`
+	AllergyIDs      []string           `json:"allergy_ids"`
 	PreviousVisitID *string            `json:"previous_visit_id"`
 	CompletedAt     *string            `json:"completed_at"`
 	EventID         *string            `json:"event_id"`

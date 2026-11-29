@@ -168,13 +168,11 @@ func TestImportLocalData_ReminderPlansLinkedToMedicationAndVaccination(t *testin
 		},
 		"vaccinations": []map[string]any{
 			{
-				"local_id":                    "local-vac-1",
-				"pet_local_id":                "local-cat",
-				"name":                        "Rabies",
-				"administered_date":           "2024-01-01",
-				"next_date":                   futureDate(30),
-				"add_reminder_on_next":        true,
-				"next_reminder_plan_local_id": "plan-vac",
+				"local_id":               "local-vac-1",
+				"pet_local_id":           "local-cat",
+				"name":                   "Rabies",
+				"scheduled_date":         futureDate(30),
+				"reminder_plan_local_id": "plan-vac",
 			},
 		},
 	}
@@ -260,8 +258,8 @@ func TestImportLocalData_ReminderPlanSourceRulesRejected(t *testing.T) {
 		"events":         []map[string]any{},
 		"reminder_plans": []map[string]any{dailyPlan},
 		"vaccinations": []map[string]any{{
-			"local_id": "vac-1", "pet_local_id": "local-cat", "name": "Rabies", "administered_date": "2024-01-01",
-			"next_reminder_plan_local_id": "plan-1",
+			"local_id": "vac-1", "pet_local_id": "local-cat", "name": "Rabies", "scheduled_date": futureDate(3),
+			"reminder_plan_local_id": "plan-1",
 		}},
 	}
 	resp := doRequest(t, http.MethodPost, "/import/local-data", body, tokens.AccessToken,

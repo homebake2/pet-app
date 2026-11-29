@@ -9,6 +9,9 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
 )
 
 // validateImportPet провалидирует один элемент pets[] теми же правилами,
@@ -198,9 +201,8 @@ func validateImportProfile(profile models.ImportLocalDataProfile) string {
 	return ""
 }
 
-// validateImportVaccination провалидирует один элемент vaccinations[] теми
-// же правилами, что и POST /pet/{id}/vaccinations, плюс обязательность
-// local_id/pet_local_id (см. "Ведпаспорт — Backend").
+// validateImportVaccination провалидирует один элемент vaccinations[]: поля и
+// их соответствие состоянию прививки.
 func validateImportVaccination(v models.ImportVaccination) string {
 	if strings.TrimSpace(v.LocalID) == "" {
 		return "Поле local_id обязательно для каждой прививки"
@@ -208,31 +210,53 @@ func validateImportVaccination(v models.ImportVaccination) string {
 	if strings.TrimSpace(v.PetLocalID) == "" {
 		return "Поле pet_local_id обязательно для каждой прививки"
 	}
-	if msg := validateCreateVaccinationRequest(v.ToCreateVaccinationRequest()); msg != "" {
+	if strings.TrimSpace(v.Name) == "" || utf8.RuneCountInString(v.Name) > models.VaccinationNameMaxLen {
+		return "Некорректное значение name прививки"
+	}
+	administered := v.AdministeredDate != nil && *v.AdministeredDate != ""
+	scheduled := v.ScheduledDate != nil && *v.ScheduledDate != ""
+	if !administered && !scheduled {
+		return "У прививки должна быть задана scheduled_date или administered_date"
+	}
+	if administered && !isValidDateOnly(*v.AdministeredDate) {
+		return "Некорректный формат administered_date, ожидается YYYY-MM-DD"
+	}
+	if scheduled && !isValidDateOnly(*v.ScheduledDate) {
+		return "Некорректный формат scheduled_date, ожидается YYYY-MM-DD"
+	}
+	hasTime := v.AdministeredTime != nil && *v.AdministeredTime != ""
+	if hasTime && !isValidTimeOfDay(*v.AdministeredTime) {
+		return "Некорректный формат administered_time, ожидается HH:MM[:SS]"
+	}
+	hasEvent := v.AdministeredEventLocalID != nil && *v.AdministeredEventLocalID != ""
+	hasReminders := (v.ReminderPlanLocalID != nil && *v.ReminderPlanLocalID != "") || len(v.ExtraReminderPlanLocalIDs) > 0
+	if !administered && (hasTime || hasEvent || hasVaccinationDetails(v.VaccinationDetails) || v.ReminderSnapshot != nil) {
+		return "У запланированной прививки не задаются время введения, сведения, факт и снимок напоминаний"
+	}
+	if administered && hasReminders {
+		return "Напоминания есть только у запланированной прививки"
+	}
+	if msg := validateVaccinationDetails(v.VaccinationDetails); msg != "" {
 		return msg
 	}
-	hasNextDate := v.NextDate != nil && *v.NextDate != ""
-	if v.CompletedOn != nil && *v.CompletedOn != "" {
-		if !isValidDateOnly(*v.CompletedOn) {
-			return "Некорректный формат completed_on, ожидается YYYY-MM-DD"
-		}
-		if v.CompletedAt == nil || *v.CompletedAt == "" {
-			return "Поле completed_on допускается только вместе с completed_at"
+	if v.BatchID != nil && *v.BatchID != "" {
+		if _, err := uuid.Parse(*v.BatchID); err != nil {
+			return "Поле batch_id должно быть UUID"
 		}
 	}
-	if v.CompletedAt != nil && *v.CompletedAt != "" {
-		if _, err := time.Parse(time.RFC3339, *v.CompletedAt); err != nil {
-			return "Некорректный формат completed_at, ожидается дата и время RFC 3339"
+	if snapshot := v.ReminderSnapshot; snapshot != nil {
+		if snapshot.ReminderTime != "" && !isValidTimeOfDay(snapshot.ReminderTime) {
+			return "Некорректный формат reminder_snapshot.reminder_time"
 		}
-		if hasNextDate {
-			return "Поле completed_at не допускается вместе с next_date"
+		if msg := validateVaccinationRepeat(&snapshot.ReminderRepeat); msg != "" {
+			return msg
+		}
+		if msg := validateVaccinationExtraReminderItems(snapshot.ExtraReminders, false); msg != "" {
+			return msg
 		}
 	}
 	if len(v.ExtraReminderPlanLocalIDs) > models.VaccinationExtraRemindersMax {
 		return "Дополнительных напоминаний вакцинации не может быть больше пяти"
-	}
-	if len(v.ExtraReminderPlanLocalIDs) > 0 && !hasNextDate {
-		return "Дополнительные напоминания вакцинации допускаются только при заданной next_date"
 	}
 	seen := make(map[string]bool, len(v.ExtraReminderPlanLocalIDs))
 	for _, localID := range v.ExtraReminderPlanLocalIDs {
@@ -242,8 +266,8 @@ func validateImportVaccination(v models.ImportVaccination) string {
 		if seen[localID] {
 			return "Элементы extra_reminder_plan_local_ids должны быть различными"
 		}
-		if v.NextReminderPlanLocalID != nil && *v.NextReminderPlanLocalID == localID {
-			return "extra_reminder_plan_local_ids не должен включать next_reminder_plan_local_id"
+		if v.ReminderPlanLocalID != nil && *v.ReminderPlanLocalID == localID {
+			return "extra_reminder_plan_local_ids не должен включать reminder_plan_local_id"
 		}
 		seen[localID] = true
 	}
@@ -452,9 +476,9 @@ func ImportLocalDataHandler(w http.ResponseWriter, r *http.Request) {
 	// planReferences — настройки напоминаний, на которые уже ссылается
 	// прививка либо лекарство: источник настроек один.
 	planReferences := make(map[string]bool, len(req.ReminderPlans))
-	// nextPlanReferences — настройки, на которые ссылается
-	// next_reminder_plan_local_id: только у них допустим повтор.
-	nextPlanReferences := make(map[string]bool)
+	// mainPlanReferences — настройки, на которые ссылается
+	// reminder_plan_local_id: только у них допустим повтор.
+	mainPlanReferences := make(map[string]bool)
 	vaccinationPets := make(map[string]string, len(req.Vaccinations))
 	vaccinationLocalIDs := make(map[string]bool, len(req.Vaccinations))
 	for _, v := range req.Vaccinations {
@@ -472,8 +496,8 @@ func ImportLocalDataHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		vaccinationLocalIDs[v.LocalID] = true
 		vaccinationPets[v.LocalID] = v.PetLocalID
-		if v.NextReminderPlanLocalID != nil && *v.NextReminderPlanLocalID != "" {
-			nextPlanReferences[*v.NextReminderPlanLocalID] = true
+		if v.ReminderPlanLocalID != nil && *v.ReminderPlanLocalID != "" {
+			mainPlanReferences[*v.ReminderPlanLocalID] = true
 		}
 
 		// Настройки напоминания на следующую дату и дополнительных
@@ -481,14 +505,14 @@ func ImportLocalDataHandler(w http.ResponseWriter, r *http.Request) {
 		// есть, но источник проверяет — на настройки ссылается одна запись,
 		// расписание разовое, питомец один.
 		referencedPlans := make([]string, 0, 1+len(v.ExtraReminderPlanLocalIDs))
-		if v.NextReminderPlanLocalID != nil && *v.NextReminderPlanLocalID != "" {
-			referencedPlans = append(referencedPlans, *v.NextReminderPlanLocalID)
+		if v.ReminderPlanLocalID != nil && *v.ReminderPlanLocalID != "" {
+			referencedPlans = append(referencedPlans, *v.ReminderPlanLocalID)
 		}
 		referencedPlans = append(referencedPlans, v.ExtraReminderPlanLocalIDs...)
 		for _, planLocalID := range referencedPlans {
 			plan, found := planLocalIDs[planLocalID]
 			if !found {
-				writeError(w, http.StatusBadRequest, openapi.VALIDATIONERROR, "Поля next_reminder_plan_local_id и extra_reminder_plan_local_ids прививки должны совпадать с local_id настроек напоминаний запроса")
+				writeError(w, http.StatusBadRequest, openapi.VALIDATIONERROR, "Поля reminder_plan_local_id и extra_reminder_plan_local_ids прививки должны совпадать с local_id настроек напоминаний запроса")
 				return
 			}
 			if plan.FrequencyType != models.ReminderFrequencyOnce {
@@ -516,13 +540,15 @@ func ImportLocalDataHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, plan := range req.ReminderPlans {
-		if plan.RepeatIntervalDays != nil && !nextPlanReferences[plan.LocalID] {
-			writeError(w, http.StatusBadRequest, openapi.VALIDATIONERROR, "Поле repeat_interval_days допускается только у настроек, на которые ссылается next_reminder_plan_local_id вакцинации")
+		if plan.RepeatIntervalDays != nil && !mainPlanReferences[plan.LocalID] {
+			writeError(w, http.StatusBadRequest, openapi.VALIDATIONERROR, "Поле repeat_interval_days допускается только у настроек, на которые ссылается reminder_plan_local_id вакцинации")
 			return
 		}
 	}
 
-	allergyLocalIDs := make(map[string]bool, len(req.Allergies))
+	// allergyPets — питомец аллергии по её local_id: на аллергии ссылаются
+	// визиты и лекарства.
+	allergyPets := make(map[string]string, len(req.Allergies))
 	for _, a := range req.Allergies {
 		if msg := validateImportAllergy(a); msg != "" {
 			writeError(w, http.StatusBadRequest, openapi.VALIDATIONERROR, msg)
@@ -532,18 +558,18 @@ func ImportLocalDataHandler(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, openapi.VALIDATIONERROR, "Поле pet_local_id аллергии не совпадает ни с одним local_id питомцев запроса")
 			return
 		}
-		if allergyLocalIDs[a.LocalID] {
+		if _, exists := allergyPets[a.LocalID]; exists {
 			writeError(w, http.StatusBadRequest, openapi.VALIDATIONERROR, "Поле local_id аллергий должно быть уникальным в пределах запроса")
 			return
 		}
-		allergyLocalIDs[a.LocalID] = true
+		allergyPets[a.LocalID] = a.PetLocalID
 	}
 
 	eventsByLocalID := make(map[string]models.ImportLocalDataEvent, len(req.Events))
 	for _, event := range req.Events {
 		eventsByLocalID[event.LocalID] = event
 	}
-	links := importLinks{pets: localIDs, events: eventsByLocalID, plans: planLocalIDs, planReferences: planReferences}
+	links := importLinks{pets: localIDs, events: eventsByLocalID, plans: planLocalIDs, planReferences: planReferences, allergies: allergyPets}
 	if msg := links.validateVetpassport(req); msg != "" {
 		writeError(w, http.StatusBadRequest, openapi.VALIDATIONERROR, msg)
 		return

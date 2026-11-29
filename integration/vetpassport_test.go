@@ -113,17 +113,16 @@ func TestVaccination_ValidationErrors(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, noTZ.status)
 
 	// Факт на дату введения не может быть в будущем; напоминание на
-	// следующую дату — в прошлом. Ни одна запись при 400 не создаётся.
+	// плановую дату — в прошлом. Ни одна запись при 400 не создаётся.
 	futureFact := doRequest(t, http.MethodPost, "/pet/"+petID+"/vaccinations?tz=UTC", map[string]any{
 		"name":              "Rabies",
 		"administered_date": futureDate(10),
 	}, tokens.AccessToken)
 	require.Equalf(t, http.StatusBadRequest, futureFact.status, "%s", futureFact.body)
 	pastReminder := doRequest(t, http.MethodPost, "/pet/"+petID+"/vaccinations?tz=UTC", map[string]any{
-		"name":                 "Rabies",
-		"administered_date":    "2023-01-01",
-		"next_date":            "2024-01-01",
-		"add_reminder_on_next": true,
+		"name":           "Rabies",
+		"scheduled_date": "2024-01-01",
+		"add_reminder":   true,
 	}, tokens.AccessToken)
 	require.Equalf(t, http.StatusBadRequest, pastReminder.status, "%s", pastReminder.body)
 
@@ -135,7 +134,7 @@ func TestVaccination_ValidationErrors(t *testing.T) {
 	require.Empty(t, listBody.Items, "прививка не должна остаться после 400")
 }
 
-// Факт на дату введения и напоминание на следующую дату: факт попадает в
+// Факт на дату введения и напоминание следующей прививки: факт попадает в
 // события питомца, напоминание — в настройки (source=vaccination) и
 // календарь, но не в события.
 func TestVaccination_AutoCreatesFactAndReminder(t *testing.T) {
@@ -145,44 +144,36 @@ func TestVaccination_AutoCreatesFactAndReminder(t *testing.T) {
 	nextDate := futureDate(30)
 
 	createResp := doRequest(t, http.MethodPost, "/pet/"+petID+"/vaccinations?tz=UTC", map[string]any{
-		"name":                 "Rabies",
-		"administered_date":    "2024-01-01",
-		"next_date":            nextDate,
-		"add_reminder_on_next": true,
-		"administered_time":    "09:30",
-		"next_reminder_time":   "09:30",
+		"name":              "Rabies",
+		"administered_date": "2024-01-01",
+		"next_date":         nextDate,
+		"add_reminder":      true,
+		"administered_time": "09:30",
+		"reminder_time":     "09:30",
 	}, tokens.AccessToken)
 	require.Equalf(t, http.StatusCreated, createResp.status, "%s", createResp.body)
 	var created struct {
 		ID                  string  `json:"id"`
 		AdministeredEventID *string `json:"administered_event_id"`
-		NextPlanID          *string `json:"next_plan_id"`
+		Next                *struct {
+			ID             string  `json:"id"`
+			ReminderPlanID *string `json:"reminder_plan_id"`
+		} `json:"next"`
 	}
 	createResp.decode(t, &created)
 	require.NotNil(t, created.AdministeredEventID)
-	require.NotNil(t, created.NextPlanID)
-
-	list := doRequest(t, http.MethodGet, "/pet/"+petID+"/vaccinations", nil, tokens.AccessToken)
-	var listBody struct {
-		Items []struct {
-			AdministeredEventID *string `json:"administered_event_id"`
-			NextPlanID          *string `json:"next_plan_id"`
-		} `json:"items"`
-	}
-	list.decode(t, &listBody)
-	require.Len(t, listBody.Items, 1)
-	require.Equal(t, *created.AdministeredEventID, *listBody.Items[0].AdministeredEventID)
-	require.Equal(t, *created.NextPlanID, *listBody.Items[0].NextPlanID)
+	require.NotNil(t, created.Next)
+	require.NotNil(t, created.Next.ReminderPlanID)
 
 	// В событиях питомца — только факт.
 	events := listPetEvents(t, tokens.AccessToken, petID)
 	require.Len(t, events, 1)
 	require.Equal(t, "2024-01-01T09:30:00Z", events[0].Date)
 
-	plan := getReminderPlan(t, tokens.AccessToken, *created.NextPlanID)
+	plan := getReminderPlan(t, tokens.AccessToken, *created.Next.ReminderPlanID)
 	require.Equal(t, "vaccination", plan.Source)
 	require.NotNil(t, plan.SourceID)
-	require.Equal(t, created.ID, *plan.SourceID)
+	require.Equal(t, created.Next.ID, *plan.SourceID)
 	require.NotNil(t, plan.SourceTitle)
 	require.Equal(t, "Rabies", *plan.SourceTitle)
 	require.Equal(t, "once", plan.FrequencyType)
@@ -285,14 +276,16 @@ func TestVaccination_AdministeredTimeUpdatedWithoutFact(t *testing.T) {
 	petID := createPet(t, tokens.AccessToken, "Барсик")
 
 	createResp := doRequest(t, http.MethodPost, "/pet/"+petID+"/vaccinations?tz=UTC", map[string]any{
-		"name":                    "Rabies",
-		"administered_date":       "2024-01-01",
-		"administered_time":       "08:00",
-		"skip_administered_event": true,
+		"name":              "Rabies",
+		"administered_date": "2024-01-01",
+		"administered_time": "08:00",
 	}, tokens.AccessToken)
 	require.Equalf(t, http.StatusCreated, createResp.status, "%s", createResp.body)
 	var created idResponse
 	createResp.decode(t, &created)
+	eventID := listPetEvents(t, tokens.AccessToken, petID)[0].ID
+	del := doRequest(t, http.MethodDelete, "/events/"+eventID, nil, tokens.AccessToken)
+	require.Equalf(t, http.StatusNoContent, del.status, "%s", del.body)
 
 	patch := doRequest(t, http.MethodPatch, "/vaccinations/"+created.ID+"?tz=UTC", map[string]any{
 		"administered_time": "10:45",
@@ -811,6 +804,7 @@ type medicationBody struct {
 	FinishedOn     *string `json:"finished_on"`
 	IsCompleted    bool    `json:"is_completed"`
 	LastIntakeAt   *string `json:"last_intake_at"`
+	TodayIntakes   int     `json:"today_intakes_count"`
 	Reminders      struct {
 		Enabled   bool `json:"enabled"`
 		Remaining int  `json:"remaining"`
@@ -857,8 +851,8 @@ func listMedications(t *testing.T, token, petID string) []medicationBody {
 
 // Связанный факт прививки: type=vaccination с value.name, PATCH обновляет его на месте
 // (а не создаёт новый), удаление прививки удаляет его.
-// Напоминание на следующую дату — настройки (не событие): включается и
-// выключается флагом, очищается вместе с next_date.
+// Напоминание следующей прививки — настройки (не событие): включается и
+// переносится вместе с её плановой датой.
 func TestVaccination_LinkedRecordsLifecycle(t *testing.T) {
 	resetDB(t)
 	tokens := registerUser(t, uniqueLogin(t), "correct-password")
@@ -901,56 +895,43 @@ func TestVaccination_LinkedRecordsLifecycle(t *testing.T) {
 	}, tokens.AccessToken)
 	require.Equalf(t, http.StatusBadRequest, futureMove.status, "%s", futureMove.body)
 
-	// Включение напоминания на next_date создаёт настройки, а не событие.
+	// Следующая прививка с напоминанием создаёт настройки, а не событие.
 	nextDate := futureDate(40)
 	var linked struct {
-		AdministeredEventID *string `json:"administered_event_id"`
-		NextPlanID          *string `json:"next_plan_id"`
+		Next *struct {
+			ID             string  `json:"id"`
+			ReminderPlanID *string `json:"reminder_plan_id"`
+		} `json:"next"`
 	}
 	patch = doRequest(t, http.MethodPatch, "/vaccinations/"+created.ID+"?tz=UTC", map[string]any{
-		"next_date":            nextDate,
-		"add_reminder_on_next": true,
-		"next_reminder_time":   "10:00",
+		"next_date":     nextDate,
+		"add_reminder":  true,
+		"reminder_time": "10:00",
 	}, tokens.AccessToken)
 	require.Equalf(t, http.StatusOK, patch.status, "%s", patch.body)
 	patch.decode(t, &linked)
-	require.NotNil(t, linked.NextPlanID)
+	require.NotNil(t, linked.Next)
+	require.NotNil(t, linked.Next.ReminderPlanID)
 	require.Len(t, listPetEvents(t, tokens.AccessToken, petID), 1)
-	plan := getReminderPlan(t, tokens.AccessToken, *linked.NextPlanID)
+	plan := getReminderPlan(t, tokens.AccessToken, *linked.Next.ReminderPlanID)
 	require.Len(t, plan.Reminders, 1)
 	require.Equal(t, nextDate+"T10:00:00Z", plan.Reminders[0].RemindAt)
 
-	// Перенос next_date переносит напоминание на месте (то же время суток).
+	// Перенос плановой даты переносит напоминание на месте (то же время суток).
 	moved := futureDate(50)
-	patch = doRequest(t, http.MethodPatch, "/vaccinations/"+created.ID+"?tz=UTC", map[string]any{
-		"next_date": moved,
+	patch = doRequest(t, http.MethodPatch, "/vaccinations/"+linked.Next.ID+"?tz=UTC", map[string]any{
+		"scheduled_date": moved,
 	}, tokens.AccessToken)
 	require.Equalf(t, http.StatusOK, patch.status, "%s", patch.body)
-	plan = getReminderPlan(t, tokens.AccessToken, *linked.NextPlanID)
+	plan = getReminderPlan(t, tokens.AccessToken, *linked.Next.ReminderPlanID)
 	require.Len(t, plan.Reminders, 1)
 	require.Equal(t, moved+"T10:00:00Z", plan.Reminders[0].RemindAt)
 
-	// next_date: null очищает дату и жёстко удаляет напоминание на неё.
-	patch = doRequest(t, http.MethodPatch, "/vaccinations/"+created.ID+"?tz=UTC", map[string]any{
-		"next_date": nil,
-	}, tokens.AccessToken)
-	require.Equalf(t, http.StatusOK, patch.status, "%s", patch.body)
+	// Удаление запланированной жёстко удаляет напоминание и не трогает факт.
+	removed := doRequest(t, http.MethodDelete, "/vaccinations/"+linked.Next.ID, nil, tokens.AccessToken)
+	require.Equalf(t, http.StatusNoContent, removed.status, "%s", removed.body)
 	require.Equal(t, 0, countRows(t, `SELECT COUNT(*) FROM reminder_plan`))
-
-	list := doRequest(t, http.MethodGet, "/pet/"+petID+"/vaccinations", nil, tokens.AccessToken)
-	var listBody struct {
-		Items []struct {
-			NextDate            *string `json:"next_date"`
-			AdministeredEventID *string `json:"administered_event_id"`
-			NextPlanID          *string `json:"next_plan_id"`
-		} `json:"items"`
-	}
-	list.decode(t, &listBody)
-	require.Len(t, listBody.Items, 1)
-	require.Nil(t, listBody.Items[0].NextDate)
-	require.Nil(t, listBody.Items[0].NextPlanID)
-	require.NotNil(t, listBody.Items[0].AdministeredEventID)
-	require.Equal(t, eventID, *listBody.Items[0].AdministeredEventID)
+	require.Equal(t, eventID, listPetEvents(t, tokens.AccessToken, petID)[0].ID)
 
 	// Факт удалён из календаря — PATCH с administered_time создаёт его заново.
 	del := doRequest(t, http.MethodDelete, "/events/"+eventID, nil, tokens.AccessToken)

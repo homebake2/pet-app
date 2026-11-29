@@ -9,6 +9,7 @@ import (
 	"myauthservice/models"
 	"myauthservice/openapi"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -16,16 +17,17 @@ import (
 	"github.com/google/uuid"
 )
 
-// Вакцинации — см. «Вакцинации — Backend»: список, создание (в том числе
-// массовое), редактирование, отметка «выполнено», удаление, связанные
-// вакцинации и повторы напоминания на следующую дату.
+// Вакцинации — см. «Вакцинации — Backend». Одна запись — одна прививка:
+// запланированная либо сделанная. Список, создание (в том числе массовое),
+// редактирование, отметка «выполнено» и её отмена, удаление; следующая прививка
+// — отдельная запланированная запись, связанная с предыдущей.
 
-// vaccinationDefaultReminderTime — время напоминания на следующую дату по
+// vaccinationDefaultReminderTime — время напоминания на плановую дату по
 // умолчанию.
 const vaccinationDefaultReminderTime = models.VaccinationDefaultReminder
 
 // vaccinationReminderTimeOfDay возвращает время суток напоминания на
-// следующую дату 'HH:MM[:SS]' из запроса либо 09:00 по умолчанию.
+// плановую дату 'HH:MM[:SS]' из запроса либо 09:00 по умолчанию.
 func vaccinationReminderTimeOfDay(requested *string) string {
 	if requested == nil || *requested == "" {
 		return vaccinationDefaultReminderTime
@@ -243,38 +245,33 @@ func syncVaccinationFact(exec database.Executor, userID string, petID uuid.UUID,
 	return nil, nil
 }
 
-// vaccinationMainReminder — результат синхронизации напоминания на следующую
+// vaccinationMainReminder — результат синхронизации напоминания на плановую
 // дату при PATCH.
 type vaccinationMainReminder struct {
-	// link — новое значение next_plan_id; nil — ссылку менять не нужно.
+	// link — новое значение reminder_plan_id; nil — ссылку менять не нужно.
 	link *uuid.NullUUID
-	// exists — напоминание на следующую дату существует после операции;
+	// exists — напоминание на плановую дату существует после операции;
 	// timeOfDay — его время суток 'HH:MM'.
 	exists     bool
 	timeOfDay  string
 	orphanKeys []string
 }
 
-// syncVaccinationMainReminder приводит настройки напоминания на дату
-// следующей вакцинации в соответствие с PATCH — см. «Вакцинации — Backend»,
-// раздел «Редактирование»:
+// syncVaccinationMainReminder приводит настройки напоминания на плановую дату в
+// соответствие с PATCH запланированной прививки:
 //
-//   - next_date очищена — настройки жёстко удаляются независимо от флага;
-//   - add_reminder_on_next=false — настройки жёстко удаляются;
-//   - add_reminder_on_next=true без next_date — настройки удаляются (не
-//     ошибка);
-//   - add_reminder_on_next=true, настроек нет — создаются новые (момент
-//     обязан быть в будущем);
-//   - переданы next_date или next_reminder_time, а расписание настроек
+//   - add_reminder=false — настройки жёстко удаляются;
+//   - add_reminder=true, настроек нет — создаются новые (момент в будущем);
+//   - переданы scheduled_date или reminder_time, а расписание настроек
 //     отличается от итогового момента — расписание переносится на него.
 //
 // Изменение названия (rename) обновляет value.name существующих настроек.
-// next_reminder_repeat задаёт повтор (repeat != nil); значение, отличное от
-// none, допустимо только когда напоминание существует после операции.
-func syncVaccinationMainReminder(exec database.Executor, userID string, vaccination *models.VaccinationDB, req models.UpdateVaccinationRequest, effectiveNextDate sql.NullTime, repeat *sql.NullInt64, loc *time.Location, tz, name string, rename bool, now time.Time) (vaccinationMainReminder, error) {
+// reminder_repeat задаёт повтор (repeat != nil); значение, отличное от none,
+// допустимо только когда напоминание существует после операции.
+func syncVaccinationMainReminder(exec database.Executor, userID string, vaccination *models.VaccinationDB, req models.UpdateVaccinationRequest, scheduled time.Time, repeat *sql.NullInt64, loc *time.Location, tz, name string, rename bool, now time.Time) (vaccinationMainReminder, error) {
 	var existing *database.ReminderPlanFull
-	if vaccination.NextPlanID.Valid {
-		plan, lookupErr := database.GetReminderPlanForUserWith(exec, vaccination.NextPlanID.UUID, userID, true)
+	if vaccination.ReminderPlanID.Valid {
+		plan, lookupErr := database.GetReminderPlanForUserWith(exec, vaccination.ReminderPlanID.UUID, userID, true)
 		if lookupErr != nil && lookupErr != sql.ErrNoRows {
 			return vaccinationMainReminder{}, lookupErr
 		}
@@ -289,7 +286,7 @@ func syncVaccinationMainReminder(exec database.Executor, userID string, vaccinat
 		}
 		if !res.exists {
 			if repeat.Valid {
-				return res, vaccinationBadRequest("Повтор напоминания допустим, только когда напоминание на следующую дату существует либо создаётся этим запросом")
+				return res, vaccinationBadRequest("Повтор напоминания допустим, только когда напоминание на плановую дату существует либо создаётся этим запросом")
 			}
 			return res, nil
 		}
@@ -300,7 +297,8 @@ func syncVaccinationMainReminder(exec database.Executor, userID string, vaccinat
 		return res, err
 	}
 
-	deleteExisting := func() (vaccinationMainReminder, error) {
+	flag := req.AddReminder
+	if flag != nil && !*flag {
 		if existing == nil {
 			return finish(vaccinationMainReminder{}, false)
 		}
@@ -311,22 +309,16 @@ func syncVaccinationMainReminder(exec database.Executor, userID string, vaccinat
 		return finish(vaccinationMainReminder{link: &uuid.NullUUID{}, orphanKeys: keys}, false)
 	}
 
-	nextDateCleared := req.NextDate != nil && *req.NextDate == ""
-	flag := req.AddReminderOnNext
-	if nextDateCleared || (flag != nil && !*flag) || (flag != nil && *flag && !effectiveNextDate.Valid) {
-		return deleteExisting()
-	}
-
 	if existing == nil {
-		if flag == nil || !*flag {
+		if flag == nil {
 			return finish(vaccinationMainReminder{}, false)
 		}
-		timeOfDay := vaccinationReminderTimeOfDay(req.NextReminderTime)
+		timeOfDay := vaccinationReminderTimeOfDay(req.ReminderTime)
 		var days sql.NullInt64
 		if repeat != nil {
 			days = *repeat
 		}
-		planID, err := createVaccinationReminderPlan(exec, models.ReminderSourceVaccination, userID, vaccination.PetID, vaccination.ID, effectiveNextDate.Time, timeOfDay, loc, tz, name, nil, days, now)
+		planID, err := createVaccinationReminderPlan(exec, models.ReminderSourceVaccination, userID, vaccination.PetID, vaccination.ID, scheduled, timeOfDay, loc, tz, name, nil, days, now)
 		if err != nil {
 			return vaccinationMainReminder{}, err
 		}
@@ -334,8 +326,8 @@ func syncVaccinationMainReminder(exec database.Executor, userID string, vaccinat
 	}
 
 	timeOfDay := extraPlanTimeOfDay(existing.ReminderPlanDB)
-	if req.NextReminderTime != nil && *req.NextReminderTime != "" {
-		timeOfDay = normalizeTimeOfDay(*req.NextReminderTime)
+	if req.ReminderTime != nil && *req.ReminderTime != "" {
+		timeOfDay = normalizeTimeOfDay(*req.ReminderTime)
 	}
 	res := vaccinationMainReminder{exists: true, timeOfDay: timeOfDay}
 
@@ -349,9 +341,9 @@ func syncVaccinationMainReminder(exec database.Executor, userID string, vaccinat
 		}
 	}
 
-	scheduleTouched := req.NextDate != nil || (req.NextReminderTime != nil && *req.NextReminderTime != "")
-	if scheduleTouched && effectiveNextDate.Valid && !extraPlanMatches(existing.ReminderPlanDB, effectiveNextDate.Time, timeOfDay) {
-		keys, err := rescheduleVaccinationReminderPlan(exec, existing.ReminderPlanDB, effectiveNextDate.Time, timeOfDay, loc, tz, now)
+	scheduleTouched := req.ScheduledDate != nil || (req.ReminderTime != nil && *req.ReminderTime != "")
+	if scheduleTouched && !extraPlanMatches(existing.ReminderPlanDB, scheduled, timeOfDay) {
+		keys, err := rescheduleVaccinationReminderPlan(exec, existing.ReminderPlanDB, scheduled, timeOfDay, loc, tz, now)
 		if err != nil {
 			return vaccinationMainReminder{}, err
 		}
@@ -360,13 +352,13 @@ func syncVaccinationMainReminder(exec database.Executor, userID string, vaccinat
 	return finish(res, false)
 }
 
-// closeVaccinationReminders жёстко удаляет настройки напоминания на
-// следующую дату и все дополнительные напоминания вакцинации вместе с их
-// напоминаниями. Возвращает ключи объектов S3 без ссылок.
+// closeVaccinationReminders жёстко удаляет настройки напоминания на плановую
+// дату и все дополнительные напоминания прививки вместе с их напоминаниями.
+// Возвращает ключи объектов S3 без ссылок.
 func closeVaccinationReminders(tx *sql.Tx, vaccination *models.VaccinationDB) ([]string, error) {
 	var orphanKeys []string
-	if vaccination.NextPlanID.Valid {
-		keys, err := database.DeleteReminderPlanWith(tx, vaccination.NextPlanID.UUID)
+	if vaccination.ReminderPlanID.Valid {
+		keys, err := database.DeleteReminderPlanWith(tx, vaccination.ReminderPlanID.UUID)
 		if err != nil {
 			return nil, err
 		}
@@ -377,69 +369,6 @@ func closeVaccinationReminders(tx *sql.Tx, vaccination *models.VaccinationDB) ([
 		return nil, err
 	}
 	return append(orphanKeys, extraKeys...), nil
-}
-
-// linkPreviousVaccination выполняет связывание с предыдущей вакцинацией (см.
-// «Вакцинации — Backend», «Связанная вакцинация»): предыдущая должна
-// существовать (иначе 404), принадлежать тому же питомцу и не создавать цикл
-// (иначе 400), не иметь другого продолжения (иначе 409). Если она не
-// завершена, она завершается: удаляются её напоминания, очищаются next_date и
-// next_plan_id, записываются completed_at = now и completed_on =
-// administeredDate. selfID — id редактируемой вакцинации (uuid.Nil при
-// создании). Возвращает ключи объектов S3 без ссылок.
-func linkPreviousVaccination(tx *sql.Tx, selfID, petID, previousID uuid.UUID, administeredDate time.Time, now time.Time) ([]string, error) {
-	if previousID == selfID {
-		return nil, vaccinationBadRequest("Вакцинация не может быть связана сама с собой")
-	}
-	previous, err := database.GetVaccinationByIDWith(tx, previousID, true)
-	if err != nil {
-		return nil, err
-	}
-	if previous.PetID != petID {
-		return nil, vaccinationBadRequest("Связанная вакцинация должна принадлежать тому же питомцу")
-	}
-
-	// Цепочка, начатая с указанной вакцинации, не должна приводить к
-	// редактируемой записи.
-	if selfID != uuid.Nil {
-		current := previousID
-		for steps := 0; steps < 10000; steps++ {
-			link, err := database.GetVaccinationChainLinkWith(tx, current)
-			if err == sql.ErrNoRows {
-				break
-			}
-			if err != nil {
-				return nil, err
-			}
-			if !link.PreviousID.Valid {
-				break
-			}
-			if link.PreviousID.UUID == selfID {
-				return nil, vaccinationBadRequest("Связь вакцинаций образует цикл")
-			}
-			current = link.PreviousID.UUID
-		}
-	}
-
-	taken, err := database.HasVaccinationSuccessorWith(tx, previousID, selfID)
-	if err != nil {
-		return nil, err
-	}
-	if taken {
-		return nil, vaccinationConflict("У указанной предыдущей вакцинации уже есть продолжение")
-	}
-
-	if previous.CompletedAt.Valid {
-		return nil, nil
-	}
-	keys, err := closeVaccinationReminders(tx, previous)
-	if err != nil {
-		return nil, err
-	}
-	if err := database.CompleteVaccinationWith(tx, previous.ID, now, administeredDate); err != nil {
-		return nil, err
-	}
-	return keys, nil
 }
 
 // vaccinationResponseFromDB строит GetVaccinationResponse.
@@ -462,77 +391,103 @@ func vaccinationResponseFromDB(v models.VaccinationDB, extraReminders []models.V
 		return &value
 	}
 	resp := models.VaccinationResponse{
-		ID:                 v.ID.String(),
-		PetID:              v.PetID.String(),
-		Name:               v.Name,
-		AdministeredDate:   v.AdministeredDate.Format("2006-01-02"),
-		AdministeredTime:   text(v.AdministeredTime),
-		NextDate:           date(v.NextDate),
-		NextReminderRepeat: models.VaccinationRepeatNone,
-		CompletedOn:        date(v.CompletedOn),
-		HasSuccessor:       v.HasSuccessor,
-		Manufacturer:       text(v.Manufacturer),
-		BatchNumber:        text(v.BatchNumber),
-		BatchExpiresOn:     date(v.BatchExpiresOn),
-		Clinic:             text(v.Clinic),
-		Veterinarian:       text(v.Veterinarian),
-		ExtraReminders:     extraReminders,
-		FilesCount:         filesCount,
+		ID:                    v.ID.String(),
+		PetID:                 v.PetID.String(),
+		Name:                  v.Name,
+		ScheduledDate:         date(v.ScheduledDate),
+		AdministeredDate:      date(v.AdministeredDate),
+		AdministeredTime:      text(v.AdministeredTime),
+		ReminderRepeat:        models.VaccinationRepeatNone,
+		PreviousVaccinationID: uuidStringPtr(v.PreviousVaccinationID),
+		HasSuccessor:          v.HasSuccessor,
+		BatchID:               uuidStringPtr(v.BatchID),
+		Manufacturer:          text(v.Manufacturer),
+		BatchNumber:           text(v.BatchNumber),
+		BatchExpiresOn:        date(v.BatchExpiresOn),
+		Clinic:                text(v.Clinic),
+		Veterinarian:          text(v.Veterinarian),
+		AdministeredEventID:   uuidStringPtr(v.AdministeredEventID),
+		ExtraReminders:        extraReminders,
+		FilesCount:            filesCount,
 	}
-	if v.NextPlanID.Valid {
-		s := v.NextPlanID.UUID.String()
-		resp.NextPlanID = &s
-		resp.NextReminderTime = text(v.NextReminderTime)
-		resp.NextReminderRepeat = models.VaccinationRepeatFromDays(v.NextReminderRepeatDays)
-	}
-	if v.CompletedAt.Valid {
-		s := v.CompletedAt.Time.UTC().Format(time.RFC3339)
-		resp.CompletedAt = &s
-	}
-	if v.PreviousVaccinationID.Valid {
-		s := v.PreviousVaccinationID.UUID.String()
-		resp.PreviousVaccinationID = &s
-	}
-	if v.AdministeredEventID.Valid {
-		s := v.AdministeredEventID.UUID.String()
-		resp.AdministeredEventID = &s
+	if v.ReminderPlanID.Valid {
+		resp.ReminderPlanID = uuidStringPtr(v.ReminderPlanID)
+		resp.ReminderTime = text(v.ReminderTime)
+		resp.ReminderRepeat = models.VaccinationRepeatFromDays(v.ReminderRepeatDays)
 	}
 	return resp
 }
 
+func uuidStringPtr(id uuid.NullUUID) *string {
+	if !id.Valid {
+		return nil
+	}
+	s := id.UUID.String()
+	return &s
+}
+
 // validateVaccinationDetails проверяет поля сведений о вакцине: длины и
 // формат batch_expires_on.
-func validateVaccinationDetails(manufacturer, batchNumber, batchExpiresOn, clinic, veterinarian *string) string {
+func validateVaccinationDetails(d models.VaccinationDetails) string {
 	limited := []struct {
 		name  string
 		value *string
 		max   int
 	}{
-		{"manufacturer", manufacturer, models.VaccinationDetailMaxLen},
-		{"batch_number", batchNumber, models.VaccinationBatchNumberMax},
-		{"clinic", clinic, models.VaccinationDetailMaxLen},
-		{"veterinarian", veterinarian, models.VaccinationDetailMaxLen},
+		{"manufacturer", d.Manufacturer, models.VaccinationDetailMaxLen},
+		{"batch_number", d.BatchNumber, models.VaccinationBatchNumberMax},
+		{"clinic", d.Clinic, models.VaccinationDetailMaxLen},
+		{"veterinarian", d.Veterinarian, models.VaccinationDetailMaxLen},
 	}
 	for _, field := range limited {
 		if field.value != nil && utf8.RuneCountInString(*field.value) > field.max {
 			return "Поле " + field.name + " превышает допустимую длину"
 		}
 	}
-	if batchExpiresOn != nil && *batchExpiresOn != "" && !isValidDateOnly(*batchExpiresOn) {
+	if d.BatchExpiresOn != nil && *d.BatchExpiresOn != "" && !isValidDateOnly(*d.BatchExpiresOn) {
 		return "Некорректный формат batch_expires_on, ожидается YYYY-MM-DD"
 	}
 	return ""
 }
 
-// validateVaccinationRepeat проверяет значение next_reminder_repeat.
+func hasVaccinationDetails(d models.VaccinationDetails) bool {
+	for _, value := range []*string{d.Manufacturer, d.BatchNumber, d.BatchExpiresOn, d.Clinic, d.Veterinarian} {
+		if value != nil && *value != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// validateVaccinationRepeat проверяет значение reminder_repeat.
 func validateVaccinationRepeat(repeat *string) string {
 	if repeat == nil {
 		return ""
 	}
 	if _, ok := models.VaccinationRepeatDays(*repeat); !ok {
-		return "Некорректное значение next_reminder_repeat"
+		return "Некорректное значение reminder_repeat"
 	}
 	return ""
+}
+
+// validateVaccinationReminders проверяет напоминания создаваемой
+// запланированной прививки; hasPlanned — запрос такую запись создаёт.
+func validateVaccinationReminders(r models.VaccinationReminders, hasPlanned bool) string {
+	if r.ReminderTime != nil && *r.ReminderTime != "" && !isValidTimeOfDay(*r.ReminderTime) {
+		return "Некорректный формат reminder_time, ожидается HH:MM[:SS]"
+	}
+	if msg := validateVaccinationRepeat(r.ReminderRepeat); msg != "" {
+		return msg
+	}
+	add := r.AddReminder != nil && *r.AddReminder
+	repeats := r.ReminderRepeat != nil && *r.ReminderRepeat != "" && *r.ReminderRepeat != models.VaccinationRepeatNone
+	if !hasPlanned && (add || repeats || len(r.ExtraReminders) > 0) {
+		return "Напоминания задаются только у запланированной прививки"
+	}
+	if repeats && !add {
+		return "Повтор напоминания допустим, только когда напоминание на плановую дату создаётся этим запросом"
+	}
+	return validateVaccinationExtraReminderItems(r.ExtraReminders, false)
 }
 
 func validateCreateVaccinationRequest(req models.CreateVaccinationRequest) string {
@@ -542,42 +497,38 @@ func validateCreateVaccinationRequest(req models.CreateVaccinationRequest) strin
 	if utf8.RuneCountInString(req.Name) > models.VaccinationNameMaxLen {
 		return "Поле name превышает допустимую длину"
 	}
-	if req.AdministeredDate == "" || !isValidDateOnly(req.AdministeredDate) {
+	administered := req.AdministeredDate != nil && *req.AdministeredDate != ""
+	scheduled := req.ScheduledDate != nil && *req.ScheduledDate != ""
+	if administered == scheduled {
+		return "Должна быть задана ровно одна из дат: administered_date или scheduled_date"
+	}
+	if administered && !isValidDateOnly(*req.AdministeredDate) {
 		return "Некорректный формат administered_date, ожидается YYYY-MM-DD"
 	}
-	hasNextDate := req.NextDate != nil && *req.NextDate != ""
-	if hasNextDate && !isValidDateOnly(*req.NextDate) {
+	if scheduled && !isValidDateOnly(*req.ScheduledDate) {
+		return "Некорректный формат scheduled_date, ожидается YYYY-MM-DD"
+	}
+	hasNext := req.NextDate != nil && *req.NextDate != ""
+	if hasNext && !isValidDateOnly(*req.NextDate) {
 		return "Некорректный формат next_date, ожидается YYYY-MM-DD"
 	}
-	if req.AdministeredTime != nil && *req.AdministeredTime != "" && !isValidTimeOfDay(*req.AdministeredTime) {
+	hasTime := req.AdministeredTime != nil && *req.AdministeredTime != ""
+	if hasTime && !isValidTimeOfDay(*req.AdministeredTime) {
 		return "Некорректный формат administered_time, ожидается HH:MM[:SS]"
 	}
-	if req.NextReminderTime != nil && *req.NextReminderTime != "" && !isValidTimeOfDay(*req.NextReminderTime) {
-		return "Некорректный формат next_reminder_time, ожидается HH:MM[:SS]"
-	}
-	if msg := validateVaccinationRepeat(req.NextReminderRepeat); msg != "" {
-		return msg
-	}
-	if req.NextReminderRepeat != nil && *req.NextReminderRepeat != "" && *req.NextReminderRepeat != models.VaccinationRepeatNone {
-		if !hasNextDate || req.AddReminderOnNext == nil || !*req.AddReminderOnNext {
-			return "Повтор напоминания допустим, только когда напоминание на следующую дату создаётся этим запросом"
+	planned := req.PlannedID != nil && *req.PlannedID != ""
+	if planned {
+		if _, err := uuid.Parse(*req.PlannedID); err != nil {
+			return "Поле planned_id должно быть UUID"
 		}
 	}
-	if msg := validateVaccinationDetails(req.Manufacturer, req.BatchNumber, req.BatchExpiresOn, req.Clinic, req.Veterinarian); msg != "" {
+	if scheduled && (hasTime || hasNext || planned || hasVaccinationDetails(req.VaccinationDetails)) {
+		return "У запланированной прививки не задаются время введения, сведения о вакцине, next_date и planned_id"
+	}
+	if msg := validateVaccinationDetails(req.VaccinationDetails); msg != "" {
 		return msg
 	}
-	if req.PreviousVaccinationID != nil && *req.PreviousVaccinationID != "" {
-		if _, err := uuid.Parse(*req.PreviousVaccinationID); err != nil {
-			return "Поле previous_vaccination_id должно быть UUID"
-		}
-	}
-	if msg := validateVaccinationExtraReminderItems(req.ExtraReminders, false); msg != "" {
-		return msg
-	}
-	if len(req.ExtraReminders) > 0 && !hasNextDate {
-		return "Дополнительные напоминания допускаются только при заданной next_date"
-	}
-	return ""
+	return validateVaccinationReminders(req.VaccinationReminders, scheduled || hasNext)
 }
 
 // GetPetVaccinationsHandler обрабатывает GET /pet/{id}/vaccinations.
@@ -633,87 +584,279 @@ func GetPetVaccinationsHandler(w http.ResponseWriter, r *http.Request, petID uui
 	writeJSON(w, http.StatusOK, resp)
 }
 
-// vaccinationCreateParams — входные данные создания одной вакцинации.
+// createPlannedReminders создаёт напоминания запланированной прививки: на
+// плановую дату (если просят) и дополнительные. Возвращает ссылку на настройки
+// напоминания на плановую дату и записывает её в строку прививки.
+func createPlannedReminders(tx *sql.Tx, p vaccinationContext, petID, vaccinationID uuid.UUID, name string, scheduled time.Time, r models.VaccinationReminders) (uuid.NullUUID, error) {
+	add := r.AddReminder != nil && *r.AddReminder
+	timeOfDay := vaccinationReminderTimeOfDay(r.ReminderTime)
+	var mainMoment *time.Time
+	if add {
+		moment := localMoment(scheduled, timeOfDay, p.loc)
+		mainMoment = &moment
+	}
+	extras := make([]vaccinationExtraMoment, 0, len(r.ExtraReminders))
+	for _, item := range r.ExtraReminders {
+		date, _ := parseDateOnly(item.Date)
+		extras = append(extras, vaccinationExtraMoment{date: date, moment: localMoment(date, normalizeTimeOfDay(item.Time), p.loc), fresh: true})
+	}
+	if err := validateVaccinationExtraMoments(extras, scheduled, mainMoment, true, p.now); err != nil {
+		return uuid.NullUUID{}, err
+	}
+
+	var link uuid.NullUUID
+	if add {
+		repeat, _ := models.VaccinationRepeatDays(derefString(r.ReminderRepeat))
+		planID, err := createVaccinationReminderPlan(tx, models.ReminderSourceVaccination, p.userID, petID, vaccinationID, scheduled, timeOfDay, p.loc, p.tz, name, nil, repeat, p.now)
+		if err != nil {
+			return uuid.NullUUID{}, err
+		}
+		link = uuid.NullUUID{UUID: planID, Valid: true}
+		if err := database.UpdateVaccinationWith(tx, vaccinationID, database.VaccinationUpdate{ReminderPlanID: &link}); err != nil {
+			return uuid.NullUUID{}, err
+		}
+	}
+	if err := createVaccinationExtraReminders(tx, p.userID, petID, vaccinationID, r.ExtraReminders, p.loc, p.tz, name, scheduled, p.now); err != nil {
+		return uuid.NullUUID{}, err
+	}
+	return link, nil
+}
+
+// vaccinationContext — общие параметры операции записи.
+type vaccinationContext struct {
+	userID string
+	loc    *time.Location
+	tz     string
+	now    time.Time
+}
+
+// createNextVaccination создаёт следующую запланированную прививку после
+// previous: то же название, связь с предыдущей. Если следующая уже есть — 409.
+func createNextVaccination(tx *sql.Tx, p vaccinationContext, petID, previousID uuid.UUID, name, nextDate string, r models.VaccinationReminders, batchID uuid.NullUUID) (*models.VaccinationNext, error) {
+	successor, err := database.GetVaccinationSuccessorIDWith(tx, previousID)
+	if err != nil {
+		return nil, err
+	}
+	if successor != uuid.Nil {
+		return nil, vaccinationConflict("Следующая прививка уже запланирована")
+	}
+	scheduled, _ := parseDateOnly(nextDate)
+	id, err := database.InsertVaccinationWith(tx, database.VaccinationInsert{
+		PetID:         petID,
+		UserID:        p.userID,
+		Name:          name,
+		ScheduledDate: sql.NullTime{Time: scheduled, Valid: true},
+		PreviousID:    uuid.NullUUID{UUID: previousID, Valid: true},
+		BatchID:       batchID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	link, err := createPlannedReminders(tx, p, petID, id, name, scheduled, r)
+	if err != nil {
+		return nil, err
+	}
+	return &models.VaccinationNext{ID: id.String(), ReminderPlanID: uuidStringPtr(link)}, nil
+}
+
+// snapshotVaccinationReminders запоминает напоминания прививки перед тем, как
+// отметка «выполнено» их удалит.
+func snapshotVaccinationReminders(tx *sql.Tx, v *models.VaccinationDB) (string, error) {
+	snapshot := models.VaccinationReminderSnapshot{}
+	if v.ReminderPlanID.Valid && v.ReminderTime.Valid {
+		snapshot.AddReminder = true
+		snapshot.ReminderTime = v.ReminderTime.String
+		snapshot.ReminderRepeat = models.VaccinationRepeatFromDays(v.ReminderRepeatDays)
+	}
+	plans, err := database.ListVaccinationExtraPlansWith(tx, []uuid.UUID{v.ID}, true)
+	if err != nil {
+		return "", err
+	}
+	for _, plan := range plans {
+		snapshot.ExtraReminders = append(snapshot.ExtraReminders, models.VaccinationExtraReminderRequest{
+			Date: plan.StartDate.Format("2006-01-02"),
+			Time: extraPlanTimeOfDay(plan)[:5],
+		})
+	}
+	if !snapshot.AddReminder && len(snapshot.ExtraReminders) == 0 {
+		return "", nil
+	}
+	data, err := json.Marshal(snapshot)
+	return string(data), err
+}
+
+// vaccinationPerformed — когда и чем сделана прививка.
+type vaccinationPerformed struct {
+	date          time.Time
+	timeOfDay     sql.NullString
+	details       models.VaccinationDetails
+	completionKey string
+}
+
+// completeVaccinationTx делает запланированную прививку сделанной: даты и
+// сведения, факт в календаре, снятие напоминаний. Возвращает id факта и ключи
+// объектов S3 без ссылок.
+func completeVaccinationTx(tx *sql.Tx, p vaccinationContext, v *models.VaccinationDB, performed vaccinationPerformed) (uuid.UUID, []string, error) {
+	if !v.IsPlanned() {
+		return uuid.Nil, nil, vaccinationConflict("Прививка уже отмечена выполненной")
+	}
+	factID, err := createVaccinationFact(tx, p.userID, v.PetID, performed.date, performed.timeOfDay, p.loc, v.Name, p.now)
+	if err != nil {
+		return uuid.Nil, nil, err
+	}
+	snapshot, err := snapshotVaccinationReminders(tx, v)
+	if err != nil {
+		return uuid.Nil, nil, err
+	}
+	orphanKeys, err := closeVaccinationReminders(tx, v)
+	if err != nil {
+		return uuid.Nil, nil, err
+	}
+	upd := database.VaccinationUpdate{
+		AdministeredDate:    &sql.NullTime{Time: performed.date, Valid: true},
+		AdministeredTime:    &performed.timeOfDay,
+		ReminderSnapshot:    &snapshot,
+		AdministeredEventID: &uuid.NullUUID{UUID: factID, Valid: true},
+		ReminderPlanID:      &uuid.NullUUID{},
+	}
+	if performed.completionKey != "" {
+		upd.CompletionKey = &performed.completionKey
+	}
+	applyVaccinationDetails(&upd, performed.details)
+	return factID, orphanKeys, database.UpdateVaccinationWith(tx, v.ID, upd)
+}
+
+// applyVaccinationDetails переносит переданные сведения в изменение строки;
+// пустая строка очищает столбец.
+func applyVaccinationDetails(upd *database.VaccinationUpdate, d models.VaccinationDetails) {
+	if d.Manufacturer != nil {
+		value := nullStringOf(d.Manufacturer)
+		upd.Manufacturer = &value
+	}
+	if d.BatchNumber != nil {
+		value := nullStringOf(d.BatchNumber)
+		upd.BatchNumber = &value
+	}
+	if d.BatchExpiresOn != nil {
+		value := nullDateOf(d.BatchExpiresOn)
+		upd.BatchExpiresOn = &value
+	}
+	if d.Clinic != nil {
+		value := nullStringOf(d.Clinic)
+		upd.Clinic = &value
+	}
+	if d.Veterinarian != nil {
+		value := nullStringOf(d.Veterinarian)
+		upd.Veterinarian = &value
+	}
+}
+
+// vaccinationCreateParams — входные данные создания прививки одного питомца.
 type vaccinationCreateParams struct {
-	userID         string
+	vaccinationContext
 	petID          uuid.UUID
 	req            models.CreateVaccinationRequest
-	loc            *time.Location
-	tz             string
-	now            time.Time
+	batchID        uuid.NullUUID
 	idempotencyKey string
 }
 
-// vaccinationCreateResult — результат создания одной вакцинации.
+// vaccinationCreateResult — результат создания прививки одного питомца.
 type vaccinationCreateResult struct {
 	id                  uuid.UUID
 	administeredEventID uuid.NullUUID
-	nextPlanID          uuid.NullUUID
+	reminderPlanID      uuid.NullUUID
+	next                *models.VaccinationNext
 	orphanKeys          []string
 }
 
-// createVaccinationTx создаёт вакцинацию, факт на дату введения, напоминание
-// на следующую дату (с повтором), дополнительные напоминания и связь с
-// предыдущей вакцинацией в переданной транзакции (шаги 3–7 создания).
+func (r vaccinationCreateResult) links() models.VaccinationLinks {
+	return models.VaccinationLinks{
+		AdministeredEventID: uuidStringPtr(r.administeredEventID),
+		ReminderPlanID:      uuidStringPtr(r.reminderPlanID),
+		Next:                r.next,
+	}
+}
+
+// createVaccinationTx создаёт прививку питомца в переданной транзакции:
+// запланированную с напоминаниями, сделанную с фактом (и следующей по
+// next_date) либо отмечает запланированную planned_id.
 func createVaccinationTx(tx *sql.Tx, p vaccinationCreateParams) (vaccinationCreateResult, error) {
 	var result vaccinationCreateResult
 	req := p.req
-	administeredDate, _ := parseDateOnly(req.AdministeredDate)
+	name := req.Name
 
-	insert, err := database.VaccinationInsertFromRequest(p.petID, p.userID, req)
-	if err != nil {
-		return result, err
-	}
-	insert.IdempotencyKey = p.idempotencyKey
-
-	// Связанная вакцинация проверяется и завершается до вставки: 404/400/409
-	// отклоняют создание целиком.
-	if req.PreviousVaccinationID != nil && *req.PreviousVaccinationID != "" {
-		previousID, _ := uuid.Parse(*req.PreviousVaccinationID)
-		keys, err := linkPreviousVaccination(tx, uuid.Nil, p.petID, previousID, administeredDate, p.now)
+	switch {
+	case req.PlannedID != nil && *req.PlannedID != "":
+		plannedID, _ := uuid.Parse(*req.PlannedID)
+		planned, err := database.GetVaccinationByIDWith(tx, plannedID, true)
 		if err != nil {
 			return result, err
 		}
-		result.orphanKeys = append(result.orphanKeys, keys...)
-		insert.PreviousID = uuid.NullUUID{UUID: previousID, Valid: true}
-	}
-
-	if !req.SkipAdministeredEvent {
-		factID, err := createVaccinationFact(tx, p.userID, p.petID, administeredDate, insert.AdministeredTime, p.loc, req.Name, p.now)
+		if planned.PetID != p.petID {
+			return result, sql.ErrNoRows
+		}
+		date, _ := parseDateOnly(*req.AdministeredDate)
+		factID, keys, err := completeVaccinationTx(tx, p.vaccinationContext, planned, vaccinationPerformed{
+			date: date, timeOfDay: database.TimeOfDayHHMM(req.AdministeredTime), details: req.VaccinationDetails, completionKey: p.idempotencyKey,
+		})
 		if err != nil {
 			return result, err
 		}
+		result.id, result.orphanKeys, name = plannedID, keys, planned.Name
 		result.administeredEventID = uuid.NullUUID{UUID: factID, Valid: true}
-		insert.AdministeredEventID = result.administeredEventID
-	}
-
-	id, err := database.InsertVaccinationWith(tx, insert)
-	if err != nil {
-		return result, err
-	}
-	result.id = id
-
-	if req.NextDate == nil || *req.NextDate == "" {
-		return result, nil
-	}
-	nextDate, _ := parseDateOnly(*req.NextDate)
-	if req.AddReminderOnNext != nil && *req.AddReminderOnNext {
-		repeat, _ := models.VaccinationRepeatDays(derefString(req.NextReminderRepeat))
-		planID, err := createVaccinationReminderPlan(tx, models.ReminderSourceVaccination, p.userID, p.petID, id, nextDate, vaccinationReminderTimeOfDay(req.NextReminderTime), p.loc, p.tz, req.Name, nil, repeat, p.now)
+	default:
+		insert, err := database.VaccinationInsertFromRequest(p.petID, p.userID, req)
 		if err != nil {
 			return result, err
 		}
-		result.nextPlanID = uuid.NullUUID{UUID: planID, Valid: true}
-	}
-	if err := createVaccinationExtraReminders(tx, p.userID, p.petID, id, req.ExtraReminders, p.loc, p.tz, req.Name, nextDate, p.now); err != nil {
-		return result, err
-	}
-	if result.nextPlanID.Valid {
-		if err := database.SetVaccinationLinksWith(tx, id, result.administeredEventID, result.nextPlanID); err != nil {
+		insert.IdempotencyKey = p.idempotencyKey
+		if insert.AdministeredDate.Valid {
+			factID, err := createVaccinationFact(tx, p.userID, p.petID, insert.AdministeredDate.Time, insert.AdministeredTime, p.loc, name, p.now)
+			if err != nil {
+				return result, err
+			}
+			result.administeredEventID = uuid.NullUUID{UUID: factID, Valid: true}
+			insert.AdministeredEventID = result.administeredEventID
+		} else {
+			insert.BatchID = p.batchID
+		}
+		id, err := database.InsertVaccinationWith(tx, insert)
+		if err != nil {
 			return result, err
 		}
+		result.id = id
+		if !insert.AdministeredDate.Valid {
+			result.reminderPlanID, err = createPlannedReminders(tx, p.vaccinationContext, p.petID, id, name, insert.ScheduledDate.Time, req.VaccinationReminders)
+			return result, err
+		}
+	}
+
+	if req.NextDate != nil && *req.NextDate != "" {
+		next, err := createNextVaccination(tx, p.vaccinationContext, p.petID, result.id, name, *req.NextDate, req.VaccinationReminders, p.batchID)
+		if err != nil {
+			return result, err
+		}
+		result.next = next
 	}
 	return result, nil
+}
+
+// replayVaccinationCreate отвечает на повтор запроса создания с тем же
+// Idempotency-Key.
+func replayVaccinationCreate(w http.ResponseWriter, petID uuid.UUID, key string) (handled bool) {
+	if key == "" {
+		return false
+	}
+	id, err := database.GetVaccinationIDByCreateKey(petID, key)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, openapi.INTERNALERROR, "Ошибка проверки idempotency key")
+		return true
+	}
+	if id == uuid.Nil {
+		return false
+	}
+	writeJSON(w, http.StatusCreated, models.IDResponse{ID: id.String()})
+	return true
 }
 
 // CreateVaccinationHandler обрабатывает POST /pet/{id}/vaccinations.
@@ -748,56 +891,61 @@ func CreateVaccinationHandler(w http.ResponseWriter, r *http.Request, petID uuid
 	if !resolvePetForVetPassportCreate(w, petID, userID) {
 		return
 	}
-	if replayVetPassportCreate(w, database.VaccinationTable, petID, idempotencyKey) {
+	// Повтор распознаётся до проверок моментов и состояния planned_id: запрос,
+	// уже выполненный однажды, обязан вернуть id, а не 400 или 409.
+	if replayVaccinationCreate(w, petID, idempotencyKey) {
 		return
 	}
 
-	now := time.Now().UTC()
-
-	// Моменты дополнительных напоминаний проверяются после повтора по
-	// Idempotency-Key: повтор запроса, чьи моменты уже прошли, обязан
-	// вернуть id созданной прививки, а не 400.
-	if err := validateCreateVaccinationExtraReminders(req, loc, now); err != nil {
-		writeVetPassportTxError(w, err, "Прививка не найдена", "Не удалось создать прививку")
-		return
-	}
-
-	// Факт на дату введения (если не skip_administered_event), прививка и
-	// настройки напоминаний создаются в одной транзакции: проигравший гонку
-	// параллельных запросов с одним Idempotency-Key не оставляет после себя
-	// ни фактов, ни напоминаний.
 	var result vaccinationCreateResult
 	err := database.RunInTx(func(tx *sql.Tx) error {
 		created, err := createVaccinationTx(tx, vaccinationCreateParams{
-			userID: userID, petID: petID, req: req, loc: loc, tz: tz, now: now, idempotencyKey: idempotencyKey,
+			vaccinationContext: vaccinationContext{userID: userID, loc: loc, tz: tz, now: time.Now().UTC()},
+			petID:              petID, req: req, idempotencyKey: idempotencyKey,
 		})
 		result = created
 		return err
 	})
 	if err != nil {
-		if database.IsUniqueViolation(err) {
-			if idempotencyKey != "" && replayVetPassportCreate(w, database.VaccinationTable, petID, idempotencyKey) {
-				return
-			}
-			if req.PreviousVaccinationID != nil && *req.PreviousVaccinationID != "" {
-				writeError(w, http.StatusConflict, openapi.CONFLICT, "У указанной предыдущей вакцинации уже есть продолжение")
-				return
-			}
+		if database.IsUniqueViolation(err) && replayVaccinationCreate(w, petID, idempotencyKey) {
+			return
 		}
 		writeVetPassportTxError(w, err, "Прививка не найдена", "Не удалось создать прививку")
 		return
 	}
 	deleteOrphanedObjects(r.Context(), result.orphanKeys)
 
-	writeJSON(w, http.StatusCreated, models.VaccinationCreatedResponse{
-		ID:                 result.id.String(),
-		VaccinationLinkIDs: vaccinationLinkIDs(result.administeredEventID, result.nextPlanID),
-	})
+	writeJSON(w, http.StatusCreated, models.VaccinationCreatedResponse{ID: result.id.String(), VaccinationLinks: result.links()})
+}
+
+// checkVaccinationPetsWritable проверяет доступ на запись по всему набору
+// питомцев: недоступный, чужой либо мягко удалённый — 404 (приоритетнее),
+// иначе роль view — 403.
+func checkVaccinationPetsWritable(w http.ResponseWriter, userID string, petIDs []uuid.UUID) bool {
+	accessible, err := database.GetAccessiblePetsWith(database.DB, userID, petIDs)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, openapi.INTERNALERROR, "Ошибка получения питомца")
+		return false
+	}
+	for _, id := range petIDs {
+		pet, found := accessible[id]
+		if !found || pet.Deleted {
+			writeError(w, http.StatusNotFound, openapi.NOTFOUND, "Питомец "+id.String()+" не найден")
+			return false
+		}
+	}
+	for _, id := range petIDs {
+		if !database.CanWriteRole(accessible[id].Role) {
+			writeForbidden(w)
+			return false
+		}
+	}
+	return true
 }
 
 // CreateVaccinationBulkHandler обрабатывает POST /vaccinations/bulk — одна и
-// та же вакцинация для нескольких питомцев пользователя: независимые записи,
-// запрос атомарный.
+// та же вакцинация для нескольких питомцев пользователя: самостоятельные
+// записи, запрос атомарный.
 func CreateVaccinationBulkHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, openapi.BADREQUEST, "Method not allowed")
@@ -808,26 +956,14 @@ func CreateVaccinationBulkHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	body, err := io.ReadAll(r.Body)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, openapi.BADREQUEST, "Некорректное тело запроса")
-		return
-	}
 	var req models.CreateVaccinationBulkRequest
-	if err := json.Unmarshal(body, &req); err != nil {
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, openapi.BADREQUEST, "Некорректное тело запроса")
 		return
 	}
-	var rawFields map[string]json.RawMessage
-	if err := json.Unmarshal(body, &rawFields); err != nil {
-		writeError(w, http.StatusBadRequest, openapi.BADREQUEST, "Некорректное тело запроса")
+	if req.PlannedID != nil {
+		writeError(w, http.StatusBadRequest, openapi.VALIDATIONERROR, "При массовом создании planned_id задаётся в элементе pets")
 		return
-	}
-	for _, forbidden := range []string{"skip_administered_event", "previous_vaccination_id"} {
-		if _, present := rawFields[forbidden]; present {
-			writeError(w, http.StatusBadRequest, openapi.VALIDATIONERROR, "Поле "+forbidden+" не допускается при массовом создании")
-			return
-		}
 	}
 
 	idempotencyKey := r.Header.Get("Idempotency-Key")
@@ -835,81 +971,75 @@ func CreateVaccinationBulkHandler(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, openapi.VALIDATIONERROR, "Заголовок Idempotency-Key должен быть валидным UUID v4")
 		return
 	}
-
-	if len(req.PetIDs) == 0 || len(req.PetIDs) > models.VaccinationBulkMaxPets {
-		writeError(w, http.StatusBadRequest, openapi.VALIDATIONERROR, "Поле pet_ids должно содержать от 1 до 10 питомцев")
-		return
-	}
-	petIDs := make([]uuid.UUID, 0, len(req.PetIDs))
-	seenPets := make(map[uuid.UUID]bool, len(req.PetIDs))
-	for _, raw := range req.PetIDs {
-		id, err := uuid.Parse(raw)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, openapi.VALIDATIONERROR, "Поле pet_ids должно содержать UUID")
-			return
-		}
-		if seenPets[id] {
-			writeError(w, http.StatusBadRequest, openapi.VALIDATIONERROR, "Поле pet_ids не должно содержать повторов")
-			return
-		}
-		seenPets[id] = true
-		petIDs = append(petIDs, id)
-	}
-
 	if msg := validateCreateVaccinationRequest(req.CreateVaccinationRequest); msg != "" {
 		writeError(w, http.StatusBadRequest, openapi.VALIDATIONERROR, msg)
 		return
 	}
+
+	if len(req.Pets) == 0 || len(req.Pets) > models.VaccinationBulkMaxPets {
+		writeError(w, http.StatusBadRequest, openapi.VALIDATIONERROR, "Поле pets должно содержать от 1 до 10 питомцев")
+		return
+	}
+	petIDs := make([]uuid.UUID, 0, len(req.Pets))
+	petRequests := make(map[uuid.UUID]models.CreateVaccinationRequest, len(req.Pets))
+	for _, entry := range req.Pets {
+		id, err := uuid.Parse(entry.PetID)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, openapi.VALIDATIONERROR, "Поле pet_id должно быть UUID")
+			return
+		}
+		if _, seen := petRequests[id]; seen {
+			writeError(w, http.StatusBadRequest, openapi.VALIDATIONERROR, "Поле pets не должно содержать повторов питомца")
+			return
+		}
+		petRequest := req.CreateVaccinationRequest
+		petRequest.PlannedID = entry.PlannedID
+		if msg := validateCreateVaccinationRequest(petRequest); msg != "" {
+			writeError(w, http.StatusBadRequest, openapi.VALIDATIONERROR, msg)
+			return
+		}
+		petRequests[id] = petRequest
+		petIDs = append(petIDs, id)
+	}
+
 	loc, ok := parseTimeZoneParam(w, r)
 	if !ok {
 		return
 	}
 	tz := r.URL.Query().Get("tz")
 
-	// Доступ проверяется по всему набору: недоступный, чужой либо мягко
-	// удалённый питомец — 404 (приоритетнее), иначе роль view — 403.
-	accessible, err := database.GetAccessiblePetsWith(database.DB, userID, petIDs)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, openapi.INTERNALERROR, "Ошибка получения питомца")
+	if !checkVaccinationPetsWritable(w, userID, petIDs) {
 		return
-	}
-	for _, id := range petIDs {
-		pet, found := accessible[id]
-		if !found || pet.Deleted {
-			writeError(w, http.StatusNotFound, openapi.NOTFOUND, "Питомец "+id.String()+" не найден")
-			return
-		}
-	}
-	for _, id := range petIDs {
-		if !database.CanWriteRole(accessible[id].Role) {
-			writeForbidden(w)
-			return
-		}
 	}
 
 	// Повтор с тем же Idempotency-Key: для питомцев, у которых запись уже
-	// создана, возвращается её id, новые записи не создаются.
-	existing := make(map[uuid.UUID]uuid.UUID, len(petIDs))
-	if idempotencyKey != "" {
+	// есть, возвращается её id.
+	lookupExisting := func() (map[uuid.UUID]uuid.UUID, error) {
+		existing := make(map[uuid.UUID]uuid.UUID, len(petIDs))
+		if idempotencyKey == "" {
+			return existing, nil
+		}
 		for _, id := range petIDs {
-			existingID, err := database.GetVetPassportEntityIDByIdempotencyKeyOrNil(database.VaccinationTable, id, idempotencyKey)
+			existingID, err := database.GetVaccinationIDByCreateKey(id, idempotencyKey)
 			if err != nil {
-				writeError(w, http.StatusInternalServerError, openapi.INTERNALERROR, "Ошибка проверки idempotency key")
-				return
+				return nil, err
 			}
 			if existingID != uuid.Nil {
 				existing[id] = existingID
 			}
 		}
+		return existing, nil
 	}
-	replayItems := func(created map[uuid.UUID]vaccinationCreateResult) models.VaccinationBulkResponse {
+	existing, err := lookupExisting()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, openapi.INTERNALERROR, "Ошибка проверки idempotency key")
+		return
+	}
+	response := func(created map[uuid.UUID]vaccinationCreateResult) models.VaccinationBulkResponse {
 		items := make([]models.VaccinationBulkItemResponse, 0, len(petIDs))
 		for _, id := range petIDs {
 			if result, ok := created[id]; ok {
-				items = append(items, models.VaccinationBulkItemResponse{
-					PetID: id.String(), ID: result.id.String(),
-					VaccinationLinkIDs: vaccinationLinkIDs(result.administeredEventID, result.nextPlanID),
-				})
+				items = append(items, models.VaccinationBulkItemResponse{PetID: id.String(), ID: result.id.String(), VaccinationLinks: result.links()})
 				continue
 			}
 			items = append(items, models.VaccinationBulkItemResponse{PetID: id.String(), ID: existing[id].String()})
@@ -917,17 +1047,19 @@ func CreateVaccinationBulkHandler(w http.ResponseWriter, r *http.Request) {
 		return models.VaccinationBulkResponse{Items: items}
 	}
 	if len(existing) == len(petIDs) {
-		writeJSON(w, http.StatusCreated, replayItems(nil))
+		writeJSON(w, http.StatusCreated, response(nil))
 		return
 	}
 
-	now := time.Now().UTC()
-	if err := validateCreateVaccinationExtraReminders(req.CreateVaccinationRequest, loc, now); err != nil {
-		writeVetPassportTxError(w, err, "Прививка не найдена", "Не удалось создать прививки")
-		return
+	// Запланированные записи (сами или следующие), созданные вместе, помнят это.
+	var batchID uuid.NullUUID
+	createsPlanned := (req.ScheduledDate != nil && *req.ScheduledDate != "") || (req.NextDate != nil && *req.NextDate != "")
+	if createsPlanned && len(petIDs) > 1 {
+		batchID = uuid.NullUUID{UUID: uuid.New(), Valid: true}
 	}
 
-	created := make(map[uuid.UUID]vaccinationCreateResult, len(petIDs))
+	ctx := vaccinationContext{userID: userID, loc: loc, tz: tz, now: time.Now().UTC()}
+	var created map[uuid.UUID]vaccinationCreateResult
 	var orphanKeys []string
 	err = database.RunInTx(func(tx *sql.Tx) error {
 		created = make(map[uuid.UUID]vaccinationCreateResult, len(petIDs))
@@ -937,7 +1069,7 @@ func CreateVaccinationBulkHandler(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			result, err := createVaccinationTx(tx, vaccinationCreateParams{
-				userID: userID, petID: id, req: req.CreateVaccinationRequest, loc: loc, tz: tz, now: now, idempotencyKey: idempotencyKey,
+				vaccinationContext: ctx, petID: id, req: petRequests[id], batchID: batchID, idempotencyKey: idempotencyKey,
 			})
 			if err != nil {
 				return err
@@ -949,18 +1081,11 @@ func CreateVaccinationBulkHandler(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		if idempotencyKey != "" && database.IsUniqueViolation(err) {
-			// Гонка параллельных запросов с одним ключом: запись уже
-			// создана конкурентным запросом.
-			raced := make(map[uuid.UUID]uuid.UUID, len(petIDs))
-			for _, id := range petIDs {
-				existingID, lookupErr := database.GetVetPassportEntityIDByIdempotencyKeyOrNil(database.VaccinationTable, id, idempotencyKey)
-				if lookupErr == nil && existingID != uuid.Nil {
-					raced[id] = existingID
-				}
-			}
-			if len(raced) == len(petIDs) {
+			// Гонка параллельных запросов с одним ключом: записи уже созданы
+			// конкурентным запросом.
+			if raced, lookupErr := lookupExisting(); lookupErr == nil && len(raced) == len(petIDs) {
 				existing = raced
-				writeJSON(w, http.StatusCreated, replayItems(nil))
+				writeJSON(w, http.StatusCreated, response(nil))
 				return
 			}
 		}
@@ -969,24 +1094,11 @@ func CreateVaccinationBulkHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	deleteOrphanedObjects(r.Context(), orphanKeys)
 
-	writeJSON(w, http.StatusCreated, replayItems(created))
-}
-
-// vaccinationLinkIDs преобразует ссылки на связанные записи в тело ответа
-// (невалидная ссылка — null).
-func vaccinationLinkIDs(administered, nextPlan uuid.NullUUID) models.VaccinationLinkIDs {
-	toPtr := func(id uuid.NullUUID) *string {
-		if !id.Valid {
-			return nil
-		}
-		s := id.UUID.String()
-		return &s
-	}
-	return models.VaccinationLinkIDs{AdministeredEventID: toPtr(administered), NextPlanID: toPtr(nextPlan)}
+	writeJSON(w, http.StatusCreated, response(created))
 }
 
 // VaccinationByIDHandler обрабатывает /vaccinations/{id}: GET/PATCH/DELETE и
-// POST /vaccinations/{id}/complete.
+// POST /vaccinations/{id}/uncomplete.
 func VaccinationByIDHandler(w http.ResponseWriter, r *http.Request) {
 	id, err := parseIDFromPath(r, "/vaccinations/")
 	if err != nil {
@@ -994,12 +1106,12 @@ func VaccinationByIDHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	segments := pathSegments(r, "/vaccinations/")
-	if len(segments) == 2 && segments[1] == "complete" {
+	if len(segments) == 2 && segments[1] == "uncomplete" {
 		if r.Method != http.MethodPost {
 			writeError(w, http.StatusMethodNotAllowed, openapi.BADREQUEST, "Method not allowed")
 			return
 		}
-		CompleteVaccinationHandler(w, r, id)
+		UncompleteVaccinationHandler(w, r, id)
 		return
 	}
 	if len(segments) != 1 {
@@ -1035,9 +1147,7 @@ func vaccinationPatchFields(body []byte, req *models.UpdateVaccinationRequest) {
 		name  string
 		field **string
 	}{
-		{"next_date", &req.NextDate},
 		{"administered_time", &req.AdministeredTime},
-		{"previous_vaccination_id", &req.PreviousVaccinationID},
 		{"manufacturer", &req.Manufacturer},
 		{"batch_number", &req.BatchNumber},
 		{"batch_expires_on", &req.BatchExpiresOn},
@@ -1057,33 +1167,53 @@ func validateUpdateVaccinationRequest(req models.UpdateVaccinationRequest) strin
 	if req.Name != nil && (strings.TrimSpace(*req.Name) == "" || utf8.RuneCountInString(*req.Name) > models.VaccinationNameMaxLen) {
 		return "Некорректное значение name"
 	}
-	if req.AdministeredDate != nil && !isValidDateOnly(*req.AdministeredDate) {
-		return "Некорректный формат administered_date, ожидается YYYY-MM-DD"
-	}
-	if req.NextDate != nil && *req.NextDate != "" && !isValidDateOnly(*req.NextDate) {
-		return "Некорректный формат next_date, ожидается YYYY-MM-DD"
+	dates := []struct {
+		name  string
+		value *string
+	}{{"scheduled_date", req.ScheduledDate}, {"administered_date", req.AdministeredDate}, {"next_date", req.NextDate}}
+	for _, date := range dates {
+		if date.value != nil && !isValidDateOnly(*date.value) {
+			return "Некорректный формат " + date.name + ", ожидается YYYY-MM-DD"
+		}
 	}
 	if req.AdministeredTime != nil && *req.AdministeredTime != "" && !isValidTimeOfDay(*req.AdministeredTime) {
 		return "Некорректный формат administered_time, ожидается HH:MM[:SS]"
 	}
-	if req.NextReminderTime != nil && *req.NextReminderTime != "" && !isValidTimeOfDay(*req.NextReminderTime) {
-		return "Некорректный формат next_reminder_time, ожидается HH:MM[:SS]"
+	if req.ReminderTime != nil && *req.ReminderTime != "" && !isValidTimeOfDay(*req.ReminderTime) {
+		return "Некорректный формат reminder_time, ожидается HH:MM[:SS]"
 	}
-	if msg := validateVaccinationRepeat(req.NextReminderRepeat); msg != "" {
+	if msg := validateVaccinationRepeat(req.ReminderRepeat); msg != "" {
 		return msg
 	}
-	if msg := validateVaccinationDetails(req.Manufacturer, req.BatchNumber, req.BatchExpiresOn, req.Clinic, req.Veterinarian); msg != "" {
+	if msg := validateVaccinationDetails(req.VaccinationDetails); msg != "" {
 		return msg
-	}
-	if req.PreviousVaccinationID != nil && *req.PreviousVaccinationID != "" {
-		if _, err := uuid.Parse(*req.PreviousVaccinationID); err != nil {
-			return "Поле previous_vaccination_id должно быть UUID"
-		}
 	}
 	if req.ExtraReminders != nil {
 		if msg := validateVaccinationExtraReminderItems(*req.ExtraReminders, true); msg != "" {
 			return msg
 		}
+	}
+	return ""
+}
+
+// validateUpdateVaccinationState проверяет, что поля PATCH соответствуют
+// состоянию записи.
+func validateUpdateVaccinationState(req models.UpdateVaccinationRequest, planned bool) string {
+	d := req.VaccinationDetails
+	hasDoneFields := req.AdministeredDate != nil || req.AdministeredTime != nil || req.NextDate != nil ||
+		d.Manufacturer != nil || d.BatchNumber != nil || d.BatchExpiresOn != nil || d.Clinic != nil || d.Veterinarian != nil
+	if planned {
+		if hasDoneFields {
+			return "Эти поля есть только у сделанной прививки"
+		}
+		return ""
+	}
+	if req.ScheduledDate != nil || req.ShiftExtraReminders != nil {
+		return "Плановая дата меняется только у запланированной прививки"
+	}
+	hasReminderFields := req.AddReminder != nil || req.ReminderTime != nil || req.ReminderRepeat != nil || req.ExtraReminders != nil
+	if hasReminderFields && req.NextDate == nil {
+		return "Напоминания задаются только вместе с next_date"
 	}
 	return ""
 }
@@ -1103,6 +1233,7 @@ func nullDateOf(s *string) sql.NullTime {
 	return sql.NullTime{Time: t, Valid: true}
 }
 
+// UpdateVaccinationHandler обрабатывает PATCH /vaccinations/{id}.
 func UpdateVaccinationHandler(w http.ResponseWriter, r *http.Request, id uuid.UUID) {
 	userID, ok := requireUserID(w, r)
 	if !ok {
@@ -1140,204 +1271,195 @@ func UpdateVaccinationHandler(w http.ResponseWriter, r *http.Request, id uuid.UU
 		return
 	}
 	shift := req.ShiftExtraReminders != nil && *req.ShiftExtraReminders
-	if shift && (req.NextDate == nil || *req.NextDate == "" || req.ExtraReminders != nil) {
-		writeError(w, http.StatusBadRequest, openapi.VALIDATIONERROR, "shift_extra_reminders допустим только вместе со сменой next_date и без extra_reminders")
+	if shift && (req.ScheduledDate == nil || req.ExtraReminders != nil) {
+		writeError(w, http.StatusBadRequest, openapi.VALIDATIONERROR, "shift_extra_reminders допустим только вместе со сменой scheduled_date и без extra_reminders")
 		return
 	}
 	loc, ok := parseTimeZoneParam(w, r)
 	if !ok {
 		return
 	}
-	tz := r.URL.Query().Get("tz")
+	ctx := vaccinationContext{userID: userID, loc: loc, tz: r.URL.Query().Get("tz"), now: time.Now().UTC()}
 
-	var repeat *sql.NullInt64
-	if req.NextReminderRepeat != nil {
-		days, _ := models.VaccinationRepeatDays(*req.NextReminderRepeat)
-		repeat = &days
-	}
-
-	effectiveName := vaccination.Name
-	if req.Name != nil {
-		effectiveName = *req.Name
-	}
-	rename := req.Name != nil
-
-	effectiveAdministeredDate := vaccination.AdministeredDate
-	if req.AdministeredDate != nil {
-		effectiveAdministeredDate, _ = parseDateOnly(*req.AdministeredDate)
-	}
-	now := time.Now().UTC()
-	currentAdministered, currentNext := vaccination.AdministeredEventID, vaccination.NextPlanID
+	var links models.VaccinationLinks
 	var orphanKeys []string
 	err = database.RunInTx(func(tx *sql.Tx) error {
-		orphanKeys = nil
 		locked, err := database.GetVaccinationByIDWith(tx, id, true)
 		if err != nil {
 			return err
 		}
-
-		// Итоговая дата следующей вакцинации.
-		effectiveNextDate := locked.NextDate
-		if req.NextDate != nil {
-			effectiveNextDate = nullDateOf(req.NextDate)
+		if msg := validateUpdateVaccinationState(req, locked.IsPlanned()); msg != "" {
+			return vaccinationBadRequest(msg)
 		}
-		nextChanged := effectiveNextDate.Valid != locked.NextDate.Valid ||
-			(effectiveNextDate.Valid && !effectiveNextDate.Time.Equal(locked.NextDate.Time))
-		if shift && !(nextChanged && effectiveNextDate.Valid) {
-			return vaccinationBadRequest("shift_extra_reminders допустим только вместе со сменой next_date на другое непустое значение")
-		}
-
-		// Итоговое время суток введения: переданное значение (в том числе
-		// null — время не указано) либо хранимое в вакцинации.
-		effectiveAdministeredTime := locked.AdministeredTime
-		administeredTimeProvided := req.AdministeredTime != nil
-		var administeredTimeUpdate *sql.NullString
-		if administeredTimeProvided {
-			effectiveAdministeredTime = database.TimeOfDayHHMM(req.AdministeredTime)
-			if effectiveAdministeredTime != locked.AdministeredTime {
-				administeredTimeUpdate = &effectiveAdministeredTime
-			}
-		}
-
-		// Связанная вакцинация: смена связи закрывает новую предыдущую,
-		// снятие связи ничего не переоткрывает.
-		var previousUpdate *uuid.NullUUID
-		if req.PreviousVaccinationID != nil {
-			if *req.PreviousVaccinationID == "" {
-				previousUpdate = &uuid.NullUUID{}
-			} else {
-				previousID, _ := uuid.Parse(*req.PreviousVaccinationID)
-				if !locked.PreviousVaccinationID.Valid || locked.PreviousVaccinationID.UUID != previousID {
-					keys, err := linkPreviousVaccination(tx, id, locked.PetID, previousID, effectiveAdministeredDate, now)
-					if err != nil {
-						return err
-					}
-					orphanKeys = append(orphanKeys, keys...)
-					previousUpdate = &uuid.NullUUID{UUID: previousID, Valid: true}
-				}
-			}
-		}
-
-		administeredLink, err := syncVaccinationFact(tx, userID, locked.PetID, locked.AdministeredEventID, effectiveAdministeredDate, req.AdministeredDate != nil, effectiveAdministeredTime, administeredTimeProvided, rename, loc, effectiveName, now)
-		if err != nil {
+		if locked.IsPlanned() {
+			links, orphanKeys, err = updatePlannedVaccination(tx, ctx, locked, req, shift)
 			return err
 		}
-		// Дополнительные напоминания читаются до изменения основного: у
-		// только что созданных настроек напоминания на следующую дату ссылка
-		// next_plan_id в строке прививки ещё не записана.
-		existingExtras, err := database.ListVaccinationExtraPlansWith(tx, []uuid.UUID{id}, true)
-		if err != nil {
-			return err
-		}
-		main, err := syncVaccinationMainReminder(tx, userID, locked, req, effectiveNextDate, repeat, loc, tz, effectiveName, rename, now)
-		if err != nil {
-			return err
-		}
-		orphanKeys = append(orphanKeys, main.orphanKeys...)
-
-		extraKeys, err := syncVaccinationExtraReminders(tx, vaccinationExtraSyncInput{
-			userID: userID, vaccination: locked, req: req, existing: existingExtras,
-			effectiveNextDate: effectiveNextDate, oldNextDate: locked.NextDate, nextChanged: nextChanged, shift: shift,
-			hasMain: main.exists, mainTime: main.timeOfDay, rename: rename, name: effectiveName,
-			loc: loc, tz: tz, now: now,
-		})
-		if err != nil {
-			return err
-		}
-		orphanKeys = append(orphanKeys, extraKeys...)
-
-		upd := database.VaccinationUpdate{
-			Name:                req.Name,
-			AdministeredTime:    administeredTimeUpdate,
-			PreviousID:          previousUpdate,
-			AdministeredEventID: administeredLink,
-			NextPlanID:          main.link,
-		}
-		if req.AdministeredDate != nil {
-			upd.AdministeredDate = &effectiveAdministeredDate
-		}
-		if req.NextDate != nil {
-			next := nullDateOf(req.NextDate)
-			upd.NextDate = &next
-			// Заданная next_date делает завершённую вакцинацию снова
-			// активной.
-			if next.Valid && locked.CompletedAt.Valid {
-				upd.CompletedAt = &sql.NullTime{}
-				upd.CompletedOn = &sql.NullTime{}
-			}
-		}
-		if req.Manufacturer != nil {
-			value := nullStringOf(req.Manufacturer)
-			upd.Manufacturer = &value
-		}
-		if req.BatchNumber != nil {
-			value := nullStringOf(req.BatchNumber)
-			upd.BatchNumber = &value
-		}
-		if req.BatchExpiresOn != nil {
-			value := nullDateOf(req.BatchExpiresOn)
-			upd.BatchExpiresOn = &value
-		}
-		if req.Clinic != nil {
-			value := nullStringOf(req.Clinic)
-			upd.Clinic = &value
-		}
-		if req.Veterinarian != nil {
-			value := nullStringOf(req.Veterinarian)
-			upd.Veterinarian = &value
-		}
-		if err := database.UpdateVaccinationWith(tx, id, upd); err != nil {
-			return err
-		}
-
-		// nil от sync-функций — ссылка не менялась, остаётся прежней.
-		currentAdministered, currentNext = locked.AdministeredEventID, locked.NextPlanID
-		if administeredLink != nil {
-			currentAdministered = *administeredLink
-		}
-		if main.link != nil {
-			currentNext = *main.link
-		}
-		return nil
+		links, err = updateDoneVaccination(tx, ctx, locked, req)
+		return err
 	})
 	if err != nil {
-		if database.IsUniqueViolation(err) && req.PreviousVaccinationID != nil && *req.PreviousVaccinationID != "" {
-			writeError(w, http.StatusConflict, openapi.CONFLICT, "У указанной предыдущей вакцинации уже есть продолжение")
-			return
-		}
 		writeVetPassportTxError(w, err, "Прививка не найдена", "Не удалось обновить прививку")
 		return
 	}
 	deleteOrphanedObjects(r.Context(), orphanKeys)
 
-	writeJSON(w, http.StatusOK, vaccinationLinkIDs(currentAdministered, currentNext))
+	writeJSON(w, http.StatusOK, links)
 }
 
-// CompleteVaccinationHandler обрабатывает POST /vaccinations/{id}/complete —
-// отметку «следующая вакцинация выполнена» без захода в календарь.
-func CompleteVaccinationHandler(w http.ResponseWriter, r *http.Request, id uuid.UUID) {
+// updatePlannedVaccination меняет запланированную прививку и приводит в
+// соответствие её напоминания.
+func updatePlannedVaccination(tx *sql.Tx, ctx vaccinationContext, locked *models.VaccinationDB, req models.UpdateVaccinationRequest, shift bool) (models.VaccinationLinks, []string, error) {
+	var links models.VaccinationLinks
+	name := locked.Name
+	if req.Name != nil {
+		name = *req.Name
+	}
+	rename := req.Name != nil
+
+	scheduled := locked.ScheduledDate.Time
+	if req.ScheduledDate != nil {
+		scheduled, _ = parseDateOnly(*req.ScheduledDate)
+	}
+	changed := !scheduled.Equal(locked.ScheduledDate.Time)
+	if shift && !changed {
+		return links, nil, vaccinationBadRequest("shift_extra_reminders допустим только вместе со сменой scheduled_date на другое значение")
+	}
+
+	var repeat *sql.NullInt64
+	if req.ReminderRepeat != nil {
+		days, _ := models.VaccinationRepeatDays(*req.ReminderRepeat)
+		repeat = &days
+	}
+
+	// Дополнительные напоминания читаются до изменения основного.
+	existingExtras, err := database.ListVaccinationExtraPlansWith(tx, []uuid.UUID{locked.ID}, true)
+	if err != nil {
+		return links, nil, err
+	}
+	main, err := syncVaccinationMainReminder(tx, ctx.userID, locked, req, scheduled, repeat, ctx.loc, ctx.tz, name, rename, ctx.now)
+	if err != nil {
+		return links, nil, err
+	}
+	extraKeys, err := syncVaccinationExtraReminders(tx, vaccinationExtraSyncInput{
+		userID: ctx.userID, vaccination: locked, req: req, existing: existingExtras,
+		scheduled: scheduled, oldScheduled: locked.ScheduledDate.Time, changed: changed, shift: shift,
+		hasMain: main.exists, mainTime: main.timeOfDay, rename: rename, name: name,
+		loc: ctx.loc, tz: ctx.tz, now: ctx.now,
+	})
+	if err != nil {
+		return links, nil, err
+	}
+
+	upd := database.VaccinationUpdate{Name: req.Name, ReminderPlanID: main.link}
+	if req.ScheduledDate != nil {
+		upd.ScheduledDate = &scheduled
+	}
+	if err := database.UpdateVaccinationWith(tx, locked.ID, upd); err != nil {
+		return links, nil, err
+	}
+
+	current := locked.ReminderPlanID
+	if main.link != nil {
+		current = *main.link
+	}
+	links.ReminderPlanID = uuidStringPtr(current)
+	return links, append(main.orphanKeys, extraKeys...), nil
+}
+
+// updateDoneVaccination меняет сделанную прививку: факт, сведения и, при
+// next_date, следующую запланированную.
+func updateDoneVaccination(tx *sql.Tx, ctx vaccinationContext, locked *models.VaccinationDB, req models.UpdateVaccinationRequest) (models.VaccinationLinks, error) {
+	var links models.VaccinationLinks
+	name := locked.Name
+	if req.Name != nil {
+		name = *req.Name
+	}
+	date := locked.AdministeredDate.Time
+	if req.AdministeredDate != nil {
+		date, _ = parseDateOnly(*req.AdministeredDate)
+	}
+
+	// Итоговое время суток введения: переданное значение (в том числе null —
+	// время не указано) либо хранимое в прививке.
+	timeOfDay := locked.AdministeredTime
+	timeProvided := req.AdministeredTime != nil
+	var timeUpdate *sql.NullString
+	if timeProvided {
+		timeOfDay = database.TimeOfDayHHMM(req.AdministeredTime)
+		if timeOfDay != locked.AdministeredTime {
+			timeUpdate = &timeOfDay
+		}
+	}
+
+	factLink, err := syncVaccinationFact(tx, ctx.userID, locked.PetID, locked.AdministeredEventID, date, req.AdministeredDate != nil, timeOfDay, timeProvided, req.Name != nil, ctx.loc, name, ctx.now)
+	if err != nil {
+		return links, err
+	}
+
+	upd := database.VaccinationUpdate{Name: req.Name, AdministeredTime: timeUpdate, AdministeredEventID: factLink}
+	if req.AdministeredDate != nil {
+		upd.AdministeredDate = &sql.NullTime{Time: date, Valid: true}
+	}
+	applyVaccinationDetails(&upd, req.VaccinationDetails)
+	if err := database.UpdateVaccinationWith(tx, locked.ID, upd); err != nil {
+		return links, err
+	}
+
+	if req.NextDate != nil {
+		reminders := models.VaccinationReminders{AddReminder: req.AddReminder, ReminderTime: req.ReminderTime, ReminderRepeat: req.ReminderRepeat}
+		if req.ExtraReminders != nil {
+			reminders.ExtraReminders = *req.ExtraReminders
+		}
+		if msg := validateVaccinationReminders(reminders, true); msg != "" {
+			return links, vaccinationBadRequest(msg)
+		}
+		links.Next, err = createNextVaccination(tx, ctx, locked.PetID, locked.ID, name, *req.NextDate, reminders, uuid.NullUUID{})
+		if err != nil {
+			return links, err
+		}
+	}
+
+	current := locked.AdministeredEventID
+	if factLink != nil {
+		current = *factLink
+	}
+	links.AdministeredEventID = uuidStringPtr(current)
+	return links, nil
+}
+
+// CompleteVaccinationsHandler обрабатывает POST /vaccinations/complete —
+// отметку «выполнено» одной или нескольких запланированных прививок (не более
+// одной на питомца).
+func CompleteVaccinationsHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, openapi.BADREQUEST, "Method not allowed")
+		return
+	}
 	userID, ok := requireUserID(w, r)
 	if !ok {
 		return
 	}
 
-	vaccination, err := database.GetVaccinationByIDForUpdate(id)
-	if err != nil {
-		if err == sql.ErrNoRows {
-			writeError(w, http.StatusNotFound, openapi.NOTFOUND, "Прививка не найдена")
-			return
-		}
-		writeError(w, http.StatusInternalServerError, openapi.INTERNALERROR, "Ошибка получения прививки")
-		return
-	}
-	if !resolvePetChildAccess(w, vaccination.PetID, userID, petNeedWrite, "Прививка не найдена") {
-		return
-	}
-
-	var req models.CompleteVaccinationRequest
+	var req models.CompleteVaccinationsRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, openapi.BADREQUEST, "Некорректное тело запроса")
 		return
+	}
+	if len(req.IDs) == 0 || len(req.IDs) > models.VaccinationBulkMaxPets {
+		writeError(w, http.StatusBadRequest, openapi.VALIDATIONERROR, "Поле ids должно содержать от 1 до 10 прививок")
+		return
+	}
+	ids := make([]uuid.UUID, 0, len(req.IDs))
+	seen := make(map[uuid.UUID]bool, len(req.IDs))
+	for _, raw := range req.IDs {
+		id, err := uuid.Parse(raw)
+		if err != nil || seen[id] {
+			writeError(w, http.StatusBadRequest, openapi.VALIDATIONERROR, "Поле ids должно содержать различные UUID")
+			return
+		}
+		seen[id] = true
+		ids = append(ids, id)
 	}
 	if req.PerformedDate == "" || !isValidDateOnly(req.PerformedDate) {
 		writeError(w, http.StatusBadRequest, openapi.VALIDATIONERROR, "Некорректный формат performed_date, ожидается YYYY-MM-DD")
@@ -1347,46 +1469,81 @@ func CompleteVaccinationHandler(w http.ResponseWriter, r *http.Request, id uuid.
 		writeError(w, http.StatusBadRequest, openapi.VALIDATIONERROR, "Некорректный формат performed_time, ожидается HH:MM[:SS]")
 		return
 	}
+	hasNext := req.NextDate != nil && *req.NextDate != ""
+	if hasNext && !isValidDateOnly(*req.NextDate) {
+		writeError(w, http.StatusBadRequest, openapi.VALIDATIONERROR, "Некорректный формат next_date, ожидается YYYY-MM-DD")
+		return
+	}
+	if msg := validateVaccinationDetails(req.VaccinationDetails); msg != "" {
+		writeError(w, http.StatusBadRequest, openapi.VALIDATIONERROR, msg)
+		return
+	}
+	if msg := validateVaccinationReminders(req.VaccinationReminders, hasNext); msg != "" {
+		writeError(w, http.StatusBadRequest, openapi.VALIDATIONERROR, msg)
+		return
+	}
 	loc, ok := parseTimeZoneParam(w, r)
 	if !ok {
 		return
 	}
-	performedDate, _ := parseDateOnly(req.PerformedDate)
-	performedTime := database.TimeOfDayHHMM(req.PerformedTime)
-	now := time.Now().UTC()
 
-	var factID uuid.UUID
+	petIDs := make([]uuid.UUID, 0, len(ids))
+	seenPets := make(map[uuid.UUID]bool, len(ids))
+	for _, id := range ids {
+		vaccination, err := database.GetVaccinationByIDForUpdate(id)
+		if err != nil {
+			writeVetPassportTxError(w, err, "Прививка не найдена", "Ошибка получения прививки")
+			return
+		}
+		if seenPets[vaccination.PetID] {
+			writeError(w, http.StatusBadRequest, openapi.VALIDATIONERROR, "Одной отметкой нельзя отметить две прививки одного питомца")
+			return
+		}
+		seenPets[vaccination.PetID] = true
+		petIDs = append(petIDs, vaccination.PetID)
+	}
+	if !checkVaccinationPetsWritable(w, userID, petIDs) {
+		return
+	}
+
+	date, _ := parseDateOnly(req.PerformedDate)
+	performed := vaccinationPerformed{date: date, timeOfDay: database.TimeOfDayHHMM(req.PerformedTime), details: req.VaccinationDetails}
+	ctx := vaccinationContext{userID: userID, loc: loc, tz: r.URL.Query().Get("tz"), now: time.Now().UTC()}
+	var batchID uuid.NullUUID
+	if hasNext && len(ids) > 1 {
+		batchID = uuid.NullUUID{UUID: uuid.New(), Valid: true}
+	}
+
+	// Строки блокируются в порядке id: две отметки с пересекающимися наборами
+	// не зайдут во взаимную блокировку.
+	lockOrder := append([]uuid.UUID(nil), ids...)
+	sort.Slice(lockOrder, func(i, j int) bool { return lockOrder[i].String() < lockOrder[j].String() })
+
+	var items map[uuid.UUID]models.CompleteVaccinationItem
 	var orphanKeys []string
-	err = database.RunInTx(func(tx *sql.Tx) error {
-		locked, err := database.GetVaccinationByIDWith(tx, id, true)
-		if err != nil {
-			return err
+	err := database.RunInTx(func(tx *sql.Tx) error {
+		items = make(map[uuid.UUID]models.CompleteVaccinationItem, len(ids))
+		orphanKeys = nil
+		for _, id := range lockOrder {
+			locked, err := database.GetVaccinationByIDWith(tx, id, true)
+			if err != nil {
+				return err
+			}
+			factID, keys, err := completeVaccinationTx(tx, ctx, locked, performed)
+			if err != nil {
+				return err
+			}
+			orphanKeys = append(orphanKeys, keys...)
+			item := models.CompleteVaccinationItem{ID: id.String(), AdministeredEventID: factID.String()}
+			if hasNext {
+				item.Next, err = createNextVaccination(tx, ctx, locked.PetID, id, locked.Name, *req.NextDate, req.VaccinationReminders, batchID)
+				if err != nil {
+					return err
+				}
+			}
+			items[id] = item
 		}
-		if locked.CompletedAt.Valid || !locked.NextDate.Valid {
-			return vaccinationConflict("Вакцинация уже завершена либо не имеет даты следующей вакцинации")
-		}
-		eventDate, hasTime, err := vaccinationFactFields(performedDate, performedTime, loc, now, "Дата выполнения вакцинации не может быть в будущем")
-		if err != nil {
-			return err
-		}
-		value, err := vaccinationEventValue(locked.Name, nil)
-		if err != nil {
-			return err
-		}
-		factID, err = database.InsertEventWith(tx, userID, []uuid.UUID{locked.PetID}, models.EventFields{
-			Date:     eventDateString(eventDate),
-			Type:     "vaccination",
-			Value:    value,
-			DateOnly: !hasTime,
-		}, "")
-		if err != nil {
-			return err
-		}
-		orphanKeys, err = closeVaccinationReminders(tx, locked)
-		if err != nil {
-			return err
-		}
-		return database.CompleteVaccinationWith(tx, id, now, performedDate)
+		return nil
 	})
 	if err != nil {
 		writeVetPassportTxError(w, err, "Прививка не найдена", "Не удалось отметить вакцинацию выполненной")
@@ -1394,9 +1551,145 @@ func CompleteVaccinationHandler(w http.ResponseWriter, r *http.Request, id uuid.
 	}
 	deleteOrphanedObjects(r.Context(), orphanKeys)
 
-	writeJSON(w, http.StatusOK, models.CompleteVaccinationResponse{FactEventID: factID.String()})
+	resp := models.CompleteVaccinationsResponse{Items: make([]models.CompleteVaccinationItem, 0, len(ids))}
+	for _, id := range ids {
+		resp.Items = append(resp.Items, items[id])
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
+// restoreVaccinationReminders воссоздаёт напоминания из снимка отметки: только
+// те, чей момент всё ещё в будущем.
+func restoreVaccinationReminders(tx *sql.Tx, ctx vaccinationContext, v *models.VaccinationDB) (uuid.NullUUID, error) {
+	if len(v.ReminderSnapshot) == 0 {
+		return uuid.NullUUID{}, nil
+	}
+	var snapshot models.VaccinationReminderSnapshot
+	if err := json.Unmarshal(v.ReminderSnapshot, &snapshot); err != nil {
+		return uuid.NullUUID{}, err
+	}
+	scheduled := v.ScheduledDate.Time
+	future := func(date time.Time, timeOfDay string) bool {
+		return localMoment(date, normalizeTimeOfDay(timeOfDay), ctx.loc).After(ctx.now)
+	}
+	reminders := models.VaccinationReminders{}
+	if snapshot.AddReminder && future(scheduled, snapshot.ReminderTime) {
+		add := true
+		reminders = models.VaccinationReminders{AddReminder: &add, ReminderTime: &snapshot.ReminderTime, ReminderRepeat: &snapshot.ReminderRepeat}
+	}
+	for _, item := range snapshot.ExtraReminders {
+		date, err := parseDateOnly(item.Date)
+		if err != nil || date.After(scheduled) || !future(date, item.Time) {
+			continue
+		}
+		reminders.ExtraReminders = append(reminders.ExtraReminders, item)
+	}
+	return createPlannedReminders(tx, ctx, v.PetID, v.ID, v.Name, scheduled, reminders)
+}
+
+// removeVaccinationTx мягко удаляет прививку и её факт и жёстко удаляет её
+// напоминания.
+func removeVaccinationTx(tx *sql.Tx, v *models.VaccinationDB) ([]string, error) {
+	if err := database.SoftDeleteVaccinationWith(tx, v.ID); err != nil {
+		return nil, err
+	}
+	if v.AdministeredEventID.Valid {
+		if err := database.DeleteEventWith(tx, v.AdministeredEventID.UUID); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+	}
+	return closeVaccinationReminders(tx, v)
+}
+
+// plannedSuccessor возвращает следующую запланированную прививку (nil, если
+// следующей нет) и признак, что следующая уже сделана.
+func plannedSuccessor(tx *sql.Tx, id uuid.UUID) (planned *models.VaccinationDB, done bool, err error) {
+	successorID, err := database.GetVaccinationSuccessorIDWith(tx, id)
+	if err != nil || successorID == uuid.Nil {
+		return nil, false, err
+	}
+	successor, err := database.GetVaccinationByIDWith(tx, successorID, true)
+	if err != nil {
+		return nil, false, err
+	}
+	if !successor.IsPlanned() {
+		return nil, true, nil
+	}
+	return successor, false, nil
+}
+
+// UncompleteVaccinationHandler обрабатывает POST /vaccinations/{id}/uncomplete:
+// возвращает отмеченную прививку в запланированные.
+func UncompleteVaccinationHandler(w http.ResponseWriter, r *http.Request, id uuid.UUID) {
+	userID, ok := requireUserID(w, r)
+	if !ok {
+		return
+	}
+	vaccination, err := database.GetVaccinationByIDForUpdate(id)
+	if err != nil {
+		writeVetPassportTxError(w, err, "Прививка не найдена", "Ошибка получения прививки")
+		return
+	}
+	if !resolvePetChildAccess(w, vaccination.PetID, userID, petNeedWrite, "Прививка не найдена") {
+		return
+	}
+	loc, ok := parseTimeZoneParam(w, r)
+	if !ok {
+		return
+	}
+	ctx := vaccinationContext{userID: userID, loc: loc, tz: r.URL.Query().Get("tz"), now: time.Now().UTC()}
+
+	var link uuid.NullUUID
+	var orphanKeys []string
+	err = database.RunInTx(func(tx *sql.Tx) error {
+		orphanKeys = nil
+		locked, err := database.GetVaccinationByIDWith(tx, id, true)
+		if err != nil {
+			return err
+		}
+		if locked.IsPlanned() || !locked.ScheduledDate.Valid {
+			return vaccinationConflict("Отметку этой прививки отменить нельзя")
+		}
+		successor, successorDone, err := plannedSuccessor(tx, id)
+		if err != nil {
+			return err
+		}
+		if successorDone {
+			return vaccinationConflict("Следующая прививка уже сделана")
+		}
+		if successor != nil {
+			orphanKeys, err = removeVaccinationTx(tx, successor)
+			if err != nil {
+				return err
+			}
+		}
+		if locked.AdministeredEventID.Valid {
+			if err := database.DeleteEventWith(tx, locked.AdministeredEventID.UUID); err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+		}
+		empty, emptyDate, emptySnapshot := sql.NullString{}, sql.NullTime{}, ""
+		if err := database.UpdateVaccinationWith(tx, id, database.VaccinationUpdate{
+			AdministeredDate: &emptyDate, AdministeredTime: &empty,
+			Manufacturer: &empty, BatchNumber: &empty, BatchExpiresOn: &emptyDate, Clinic: &empty, Veterinarian: &empty,
+			ReminderSnapshot: &emptySnapshot, AdministeredEventID: &uuid.NullUUID{},
+		}); err != nil {
+			return err
+		}
+		link, err = restoreVaccinationReminders(tx, ctx, locked)
+		return err
+	})
+	if err != nil {
+		writeVetPassportTxError(w, err, "Прививка не найдена", "Не удалось отменить отметку")
+		return
+	}
+	deleteOrphanedObjects(r.Context(), orphanKeys)
+
+	writeJSON(w, http.StatusOK, models.UncompleteVaccinationResponse{ReminderPlanID: uuidStringPtr(link)})
+}
+
+// DeleteVaccinationHandler обрабатывает DELETE /vaccinations/{id}; с
+// delete_planned_next=true удаляет и следующую запланированную прививку.
 func DeleteVaccinationHandler(w http.ResponseWriter, r *http.Request, id uuid.UUID) {
 	userID, ok := requireUserID(w, r)
 	if !ok {
@@ -1404,36 +1697,38 @@ func DeleteVaccinationHandler(w http.ResponseWriter, r *http.Request, id uuid.UU
 	}
 	vaccination, err := database.GetVaccinationByIDForUpdate(id)
 	if err != nil {
-		if err == sql.ErrNoRows {
-			writeError(w, http.StatusNotFound, openapi.NOTFOUND, "Прививка не найдена")
-			return
-		}
-		writeError(w, http.StatusInternalServerError, openapi.INTERNALERROR, "Ошибка получения прививки")
+		writeVetPassportTxError(w, err, "Прививка не найдена", "Ошибка получения прививки")
 		return
 	}
 	if !resolvePetChildAccess(w, vaccination.PetID, userID, petNeedWrite, "Прививка не найдена") {
 		return
 	}
+	deleteNext := r.URL.Query().Get("delete_planned_next") == "true"
 
-	// Удаление прививки мягко удаляет связанный факт на дату введения и
-	// жёстко удаляет настройки напоминания на следующую дату и настройки
-	// дополнительных напоминаний (см.
-	// «Вакцинации — Backend», раздел «Удаление») — в одной транзакции.
 	var orphanKeys []string
 	err = database.RunInTx(func(tx *sql.Tx) error {
-		if err := database.SoftDeleteVaccinationWith(tx, id); err != nil {
-			return err
-		}
-		if vaccination.AdministeredEventID.Valid {
-			if err := database.DeleteEventWith(tx, vaccination.AdministeredEventID.UUID); err != nil && !errors.Is(err, sql.ErrNoRows) {
-				return err
-			}
-		}
-		keys, err := closeVaccinationReminders(tx, vaccination)
+		orphanKeys = nil
+		locked, err := database.GetVaccinationByIDWith(tx, id, true)
 		if err != nil {
 			return err
 		}
-		orphanKeys = keys
+		if deleteNext {
+			successor, _, err := plannedSuccessor(tx, id)
+			if err != nil {
+				return err
+			}
+			if successor != nil {
+				orphanKeys, err = removeVaccinationTx(tx, successor)
+				if err != nil {
+					return err
+				}
+			}
+		}
+		keys, err := removeVaccinationTx(tx, locked)
+		if err != nil {
+			return err
+		}
+		orphanKeys = append(orphanKeys, keys...)
 		return nil
 	})
 	if err != nil {

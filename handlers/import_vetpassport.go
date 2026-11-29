@@ -18,7 +18,9 @@ type importLinks struct {
 	// источник настроек один.
 	planReferences map[string]bool
 
-	// diseases, visits, medications — питомец записи по её local_id.
+	// allergies, diseases, visits, medications — питомец записи по её
+	// local_id.
+	allergies   map[string]string
 	diseases    map[string]string
 	visits      map[string]string
 	medications map[string]string
@@ -96,6 +98,9 @@ func (l *importLinks) validateVetVisit(v models.ImportVetVisit, usedEvents map[s
 		return msg
 	}
 	if msg := samePetRecords(v.DiseaseLocalIDs, l.diseases, v.PetLocalID, models.VetPassportMaxDiseaseLinks, "disease_local_ids"); msg != "" {
+		return msg
+	}
+	if msg := samePetRecords(v.AllergyLocalIDs, l.allergies, v.PetLocalID, models.VetPassportMaxAllergyLinks, "allergy_local_ids"); msg != "" {
 		return msg
 	}
 	completed := v.CompletedAt != nil && *v.CompletedAt != ""
@@ -187,6 +192,9 @@ func (l *importLinks) validateMedication(m *models.ImportMedication) string {
 		}
 	}
 	if msg := samePetRecords(m.DiseaseLocalIDs, l.diseases, m.PetLocalID, models.VetPassportMaxDiseaseLinks, "disease_local_ids"); msg != "" {
+		return msg
+	}
+	if msg := samePetRecords(m.AllergyLocalIDs, l.allergies, m.PetLocalID, models.VetPassportMaxAllergyLinks, "allergy_local_ids"); msg != "" {
 		return msg
 	}
 	if m.VetVisitLocalID != nil && *m.VetVisitLocalID != "" {

@@ -583,8 +583,8 @@ func TestImportLocalDataHandler_ReminderPlanReferencesRejected(t *testing.T) {
 	}
 	vaccination := func(planRef *string) models.ImportVaccination {
 		return models.ImportVaccination{
-			LocalID: "vac-1", PetLocalID: "local-1", Name: "Бешенство", AdministeredDate: "2024-01-01",
-			NextDate: strPtr("2024-02-01"), NextReminderPlanLocalID: planRef,
+			LocalID: "vac-1", PetLocalID: "local-1", Name: "Бешенство", ScheduledDate: strPtr("2024-02-01"),
+			ReminderPlanLocalID: planRef,
 		}
 	}
 	unknownRef := "no-such-plan"
@@ -703,7 +703,7 @@ func TestImportLocalDataHandler_VaccinationAdministeredTimeRejected(t *testing.T
 				Events:        []models.ImportLocalDataEvent{},
 				ReminderPlans: []models.ImportReminderPlan{},
 				Vaccinations: []models.ImportVaccination{{
-					LocalID: "vac-1", PetLocalID: "local-1", Name: "Бешенство", AdministeredDate: "2024-01-01",
+					LocalID: "vac-1", PetLocalID: "local-1", Name: "Бешенство", AdministeredDate: strPtr("2024-01-01"),
 					AdministeredTime: strPtr(bad),
 				}},
 			}

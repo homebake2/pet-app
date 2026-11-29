@@ -1176,17 +1176,16 @@ func TestReminderPlan_VaccinationSourceRules(t *testing.T) {
 	petID := createPet(t, tokens.AccessToken, "Барсик")
 
 	createVac := doRequest(t, http.MethodPost, "/pet/"+petID+"/vaccinations?tz=UTC", map[string]any{
-		"name": "Rabies", "administered_date": "2024-01-01", "next_date": futureDate(30),
-		"add_reminder_on_next": true, "next_reminder_time": "09:00",
+		"name": "Rabies", "scheduled_date": futureDate(30), "add_reminder": true, "reminder_time": "09:00",
 	}, tokens.AccessToken)
 	require.Equalf(t, http.StatusCreated, createVac.status, "%s", createVac.body)
 	var vac struct {
-		ID         string  `json:"id"`
-		NextPlanID *string `json:"next_plan_id"`
+		ID             string  `json:"id"`
+		ReminderPlanID *string `json:"reminder_plan_id"`
 	}
 	createVac.decode(t, &vac)
-	require.NotNil(t, vac.NextPlanID)
-	plan := getReminderPlan(t, tokens.AccessToken, *vac.NextPlanID)
+	require.NotNil(t, vac.ReminderPlanID)
+	plan := getReminderPlan(t, tokens.AccessToken, *vac.ReminderPlanID)
 	path := "/reminder-plans/" + plan.ID + "?tz=UTC"
 
 	// Замена одного напоминания вакцинации недоступна (409).
@@ -1203,7 +1202,7 @@ func TestReminderPlan_VaccinationSourceRules(t *testing.T) {
 	label := doRequest(t, http.MethodPatch, path, map[string]any{"value": map[string]any{"label": "Другое"}}, tokens.AccessToken)
 	require.Equal(t, http.StatusBadRequest, label.status)
 
-	// Перенос из календаря записывает новую дату в next_date прививки.
+	// Перенос из календаря записывает новую дату в плановую дату прививки.
 	newDate := futureDate(40)
 	patch := doRequest(t, http.MethodPatch, path, map[string]any{
 		"frequency_type": "once", "times": []string{"11:15"}, "start_date": newDate,
@@ -1212,28 +1211,18 @@ func TestReminderPlan_VaccinationSourceRules(t *testing.T) {
 	list := doRequest(t, http.MethodGet, "/pet/"+petID+"/vaccinations", nil, tokens.AccessToken)
 	var listBody struct {
 		Items []struct {
-			NextDate   *string `json:"next_date"`
-			NextPlanID *string `json:"next_plan_id"`
+			ScheduledDate *string `json:"scheduled_date"`
 		} `json:"items"`
 	}
 	list.decode(t, &listBody)
-	require.Equal(t, newDate, *listBody.Items[0].NextDate)
+	require.Equal(t, newDate, *listBody.Items[0].ScheduledDate)
 
-	// Отметка «выполнено» создаёт факт и очищает next_date; ссылка на
-	// удалённые настройки становится null.
+	// Напоминание на плановую дату отмечается не здесь, а самой прививкой.
 	moved := getReminderPlan(t, tokens.AccessToken, plan.ID)
 	pastReminder(t, moved.Reminders[0].ID)
 	done := doRequest(t, http.MethodPost, "/reminders/"+moved.Reminders[0].ID+"/complete", map[string]any{"done": true}, tokens.AccessToken)
-	require.Equalf(t, http.StatusOK, done.status, "%s", done.body)
-	list = doRequest(t, http.MethodGet, "/pet/"+petID+"/vaccinations", nil, tokens.AccessToken)
-	// Поля с null опускаются в ответе, поэтому декодируем в свежую структуру.
-	listBody.Items = nil
-	list.decode(t, &listBody)
-	require.Nil(t, listBody.Items[0].NextDate)
-	require.Nil(t, listBody.Items[0].NextPlanID)
-	// Факт на дату введения (создаётся вместе с прививкой) и факт отметки
-	// «выполнено».
-	require.Len(t, listPetEvents(t, tokens.AccessToken, petID), 2)
+	require.Equalf(t, http.StatusConflict, done.status, "%s", done.body)
+	require.Empty(t, listPetEvents(t, tokens.AccessToken, petID))
 }
 
 // --- Удаление питомца ---

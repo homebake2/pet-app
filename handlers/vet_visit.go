@@ -245,9 +245,9 @@ func (w *vetVisitWriter) createNewDisease(petID uuid.UUID, name string, visitDat
 	}, visitDate)
 }
 
-// create вставляет визит с болезнями и напоминаниями. Визит с наступившим
+// create вставляет визит со связями и напоминаниями. Визит с наступившим
 // моментом сразу состоявшийся — тогда напоминания недопустимы.
-func (w *vetVisitWriter) create(insert database.VetVisitInsert, diseaseIDs []uuid.UUID, reminders []visitReminder) (uuid.UUID, error) {
+func (w *vetVisitWriter) create(insert database.VetVisitInsert, links visitLinks, reminders []visitReminder) (uuid.UUID, error) {
 	moment := visitMoment{date: insert.VisitDate, timeOfDay: insert.VisitTime}
 	reached := moment.reached(w.loc, w.now)
 	if reached {
@@ -265,7 +265,10 @@ func (w *vetVisitWriter) create(insert database.VetVisitInsert, diseaseIDs []uui
 	if err != nil {
 		return uuid.Nil, err
 	}
-	if err := database.VetVisitDiseaseLinks.InsertWith(w.tx, id, diseaseIDs); err != nil {
+	if err := database.VetVisitDiseaseLinks.InsertWith(w.tx, id, links.diseases); err != nil {
+		return uuid.Nil, err
+	}
+	if err := database.VetVisitAllergyLinks.InsertWith(w.tx, id, links.allergies); err != nil {
 		return uuid.Nil, err
 	}
 	return id, w.createReminders(insert.PetID, id, insert.Reason, moment, reminders)
@@ -288,6 +291,10 @@ func (w *vetVisitWriter) followUp(original models.VetVisitDB, followUp *parsedFo
 	if err != nil {
 		return err
 	}
+	allergies, err := database.VetVisitAllergyLinks.VisibleWith(w.tx, []uuid.UUID{original.ID})
+	if err != nil {
+		return err
+	}
 	_, err = w.create(database.VetVisitInsert{
 		PetID:           original.PetID,
 		UserID:          w.userID,
@@ -296,7 +303,7 @@ func (w *vetVisitWriter) followUp(original models.VetVisitDB, followUp *parsedFo
 		Reason:          original.Reason,
 		Clinic:          original.Clinic,
 		PreviousVisitID: uuid.NullUUID{UUID: original.ID, Valid: true},
-	}, links[original.ID], followUp.reminders)
+	}, visitLinks{diseases: links[original.ID], allergies: allergies[original.ID]}, followUp.reminders)
 	return err
 }
 
@@ -304,7 +311,7 @@ func (w *vetVisitWriter) followUp(original models.VetVisitDB, followUp *parsedFo
 // Ответы.
 // ---------------------------------------------------------------------------
 
-func vetVisitResponseFromDB(v models.VetVisitDB, diseaseIDs []uuid.UUID, reminders []models.VetVisitReminder, filesCount int) models.VetVisitResponse {
+func vetVisitResponseFromDB(v models.VetVisitDB, links visitLinks, reminders []models.VetVisitReminder, filesCount int) models.VetVisitResponse {
 	if reminders == nil {
 		reminders = []models.VetVisitReminder{}
 	}
@@ -313,7 +320,8 @@ func vetVisitResponseFromDB(v models.VetVisitDB, diseaseIDs []uuid.UUID, reminde
 		PetID:           v.PetID.String(),
 		VisitDate:       v.VisitDate.Format("2006-01-02"),
 		Reason:          v.Reason,
-		DiseaseIDs:      uuidStrings(diseaseIDs),
+		DiseaseIDs:      uuidStrings(links.diseases),
+		AllergyIDs:      uuidStrings(links.allergies),
 		PreviousVisitID: nullUUIDString(v.PreviousVisitID),
 		EventID:         nullUUIDString(v.VisibleEventID),
 		Reminders:       reminders,
@@ -356,6 +364,10 @@ func vetVisitResponses(userID string, petID uuid.UUID, items []models.VetVisitDB
 	if err != nil {
 		return nil, err
 	}
+	allergies, err := database.VetVisitAllergyLinks.VisibleWith(database.DB, ids)
+	if err != nil {
+		return nil, err
+	}
 	plans, err := database.ListVetVisitPlansWith(database.DB, ids, false)
 	if err != nil {
 		return nil, err
@@ -363,7 +375,7 @@ func vetVisitResponses(userID string, petID uuid.UUID, items []models.VetVisitDB
 	reminders := groupVetVisitReminders(plans)
 	responses := make([]models.VetVisitResponse, 0, len(items))
 	for _, it := range items {
-		item := vetVisitResponseFromDB(it, links[it.ID], reminders[it.ID], filesCounts[it.ID])
+		item := vetVisitResponseFromDB(it, visitLinks{diseases: links[it.ID], allergies: allergies[it.ID]}, reminders[it.ID], filesCounts[it.ID])
 		item.Author = authors[it.ID]
 		responses = append(responses, item)
 	}
@@ -422,7 +434,12 @@ func CreateVetVisitHandler(w http.ResponseWriter, r *http.Request, petID uuid.UU
 		bad(msg)
 		return
 	}
-	diseaseIDs, msg := parseDiseaseIDs(req.DiseaseIDs)
+	diseaseIDs, msg := diseaseLinkKind.parseIDs(req.DiseaseIDs)
+	if msg != "" {
+		bad(msg)
+		return
+	}
+	allergyIDs, msg := allergyLinkKind.parseIDs(req.AllergyIDs)
 	if msg != "" {
 		bad(msg)
 		return
@@ -460,7 +477,10 @@ func CreateVetVisitHandler(w http.ResponseWriter, r *http.Request, petID uuid.UU
 	var orphanKeys []string
 	err := database.RunInTx(func(tx *sql.Tx) error {
 		writer := &vetVisitWriter{tx: tx, userID: userID, loc: loc, tz: r.URL.Query().Get("tz"), now: time.Now().UTC()}
-		if err := ensurePetDiseases(tx, petID, diseaseIDs); err != nil {
+		if err := diseaseLinkKind.ensureOfPet(tx, petID, diseaseIDs); err != nil {
+			return err
+		}
+		if err := allergyLinkKind.ensureOfPet(tx, petID, allergyIDs); err != nil {
 			return err
 		}
 		insert, err := database.VetVisitInsertFromRequest(petID, userID, req)
@@ -479,7 +499,7 @@ func CreateVetVisitHandler(w http.ResponseWriter, r *http.Request, petID uuid.UU
 			}
 			links = append(links, diseaseID)
 		}
-		newID, err = writer.create(insert, links, reminders)
+		newID, err = writer.create(insert, visitLinks{diseases: links, allergies: allergyIDs}, reminders)
 		if err != nil {
 			return err
 		}
@@ -556,8 +576,15 @@ type vetVisitPatch struct {
 	date       *time.Time
 	timeOfDay  *sql.NullString
 	diseaseIDs []uuid.UUID
+	allergyIDs []uuid.UUID
 	reminders  []visitReminder
 	followUp   *parsedFollowUp
+}
+
+// visitLinks — связанные с визитом болезни и аллергии.
+type visitLinks struct {
+	diseases  []uuid.UUID
+	allergies []uuid.UUID
 }
 
 func parseVetVisitPatch(req models.UpdateVetVisitRequest) (vetVisitPatch, string) {
@@ -589,11 +616,18 @@ func parseVetVisitPatch(req models.UpdateVetVisitRequest) (vetVisitPatch, string
 		return patch, msg
 	}
 	if req.DiseaseIDs != nil {
-		ids, msg := parseDiseaseIDs(*req.DiseaseIDs)
+		ids, msg := diseaseLinkKind.parseIDs(*req.DiseaseIDs)
 		if msg != "" {
 			return patch, msg
 		}
 		patch.diseaseIDs = ids
+	}
+	if req.AllergyIDs != nil {
+		ids, msg := allergyLinkKind.parseIDs(*req.AllergyIDs)
+		if msg != "" {
+			return patch, msg
+		}
+		patch.allergyIDs = ids
 	}
 	if msg := validateNewDisease(req.NewDisease); msg != "" {
 		return patch, msg
@@ -613,9 +647,23 @@ func parseVetVisitPatch(req models.UpdateVetVisitRequest) (vetVisitPatch, string
 	return patch, ""
 }
 
-// updateLinks применяет disease_ids и new_disease. date — итоговая дата
-// визита.
+// updateAllergyLinks применяет allergy_ids.
+func (w *vetVisitWriter) updateAllergyLinks(visit models.VetVisitDB, patch vetVisitPatch) error {
+	if patch.req.AllergyIDs == nil {
+		return nil
+	}
+	if err := allergyLinkKind.ensureOfPet(w.tx, visit.PetID, patch.allergyIDs); err != nil {
+		return err
+	}
+	return database.VetVisitAllergyLinks.ReplaceVisibleWith(w.tx, visit.ID, patch.allergyIDs)
+}
+
+// updateLinks применяет disease_ids, allergy_ids и new_disease. date — итоговая
+// дата визита.
 func (w *vetVisitWriter) updateLinks(visit models.VetVisitDB, patch vetVisitPatch, date time.Time) error {
+	if err := w.updateAllergyLinks(visit, patch); err != nil {
+		return err
+	}
 	if patch.req.DiseaseIDs == nil && patch.req.NewDisease == nil {
 		return nil
 	}
@@ -626,7 +674,7 @@ func (w *vetVisitWriter) updateLinks(visit models.VetVisitDB, patch vetVisitPatc
 			return err
 		}
 		desired = links[visit.ID]
-	} else if err := ensurePetDiseases(w.tx, visit.PetID, desired); err != nil {
+	} else if err := diseaseLinkKind.ensureOfPet(w.tx, visit.PetID, desired); err != nil {
 		return err
 	}
 

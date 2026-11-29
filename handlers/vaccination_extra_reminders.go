@@ -16,7 +16,7 @@ import (
 // Дополнительные напоминания вакцинации — см. «Вакцинации — Backend»: это
 // обычные настройки напоминания (source = vaccination_extra, source_id = id
 // вакцинации, разовое расписание, одно напоминание); напоминание на
-// следующую вакцинацию — source = vaccination, id = vaccination.next_plan_id.
+// плановую дату — source = vaccination, id = vaccination.reminder_plan_id.
 // Отдельной таблицы для дополнительных нет.
 
 func vaccinationBadRequest(msg string) error {
@@ -82,7 +82,7 @@ func validateVaccinationExtraMoments(extras []vaccinationExtraMoment, nextDate t
 			return vaccinationBadRequest("Момент дополнительного напоминания должен быть в будущем")
 		}
 		if (e.fresh || nextChanged) && e.date.After(nextDate) {
-			return vaccinationBadRequest("Дата дополнительного напоминания не может быть позже даты следующей вакцинации")
+			return vaccinationBadRequest("Дата дополнительного напоминания не может быть позже плановой даты вакцинации")
 		}
 		key := e.moment.Unix()
 		if seen[key] {
@@ -125,30 +125,8 @@ func createVaccinationExtraReminders(exec database.Executor, userID string, petI
 	return nil
 }
 
-// validateCreateVaccinationExtraReminders проверяет дополнительные
-// напоминания при создании: допустимы только при next_date; моменты строго в
-// будущем, дата не позже next_date, моменты различны (с напоминанием на
-// следующую дату — если оно создаётся).
-func validateCreateVaccinationExtraReminders(req models.CreateVaccinationRequest, loc *time.Location, now time.Time) error {
-	if len(req.ExtraReminders) == 0 {
-		return nil
-	}
-	nextDate, _ := parseDateOnly(*req.NextDate)
-	var mainMoment *time.Time
-	if req.AddReminderOnNext != nil && *req.AddReminderOnNext {
-		moment := localMoment(nextDate, vaccinationReminderTimeOfDay(req.NextReminderTime), loc)
-		mainMoment = &moment
-	}
-	extras := make([]vaccinationExtraMoment, 0, len(req.ExtraReminders))
-	for _, item := range req.ExtraReminders {
-		date, _ := parseDateOnly(item.Date)
-		extras = append(extras, vaccinationExtraMoment{date: date, moment: localMoment(date, normalizeTimeOfDay(item.Time), loc), fresh: true})
-	}
-	return validateVaccinationExtraMoments(extras, nextDate, mainMoment, true, now)
-}
-
 // vaccinationExtraSyncInput — входные данные синхронизации дополнительных
-// напоминаний при PATCH.
+// напоминаний при PATCH запланированной прививки.
 type vaccinationExtraSyncInput struct {
 	userID      string
 	vaccination *models.VaccinationDB
@@ -156,13 +134,13 @@ type vaccinationExtraSyncInput struct {
 	// existing — текущие настройки дополнительных напоминаний
 	// (заблокированные).
 	existing []models.ReminderPlanDB
-	// effectiveNextDate — итоговая next_date; oldNextDate — сохранённая.
-	effectiveNextDate sql.NullTime
-	oldNextDate       sql.NullTime
-	nextChanged       bool
-	// shift — сдвинуть дополнительные напоминания вместе с next_date.
+	// scheduled — итоговая плановая дата; oldScheduled — сохранённая.
+	scheduled    time.Time
+	oldScheduled time.Time
+	changed      bool
+	// shift — сдвинуть дополнительные напоминания вместе с плановой датой.
 	shift bool
-	// hasMain/mainTime — напоминание на следующую дату существует после
+	// hasMain/mainTime — напоминание на плановую дату существует после
 	// операции и его время суток 'HH:MM'.
 	hasMain  bool
 	mainTime string
@@ -176,19 +154,17 @@ type vaccinationExtraSyncInput struct {
 // syncVaccinationExtraReminders приводит дополнительные напоминания в
 // соответствие с PATCH (см. «Вакцинации — Backend», «Редактирование»):
 //
-//   - итоговой next_date нет — все существующие жёстко удаляются, непустой
-//     extra_reminders — 400;
 //   - extra_reminders передан — это полный итоговый набор: элемент с plan_id
 //     обновляется на месте (переносится, если изменился момент), без plan_id —
 //     создаётся, отсутствующие жёстко удаляются;
 //   - shift_extra_reminders — каждое существующее переносится на столько же
-//     календарных дней, на сколько сдвинулась next_date; чей новый момент не
+//     календарных дней, на сколько сдвинулась плановая дата; чей новый момент не
 //     строго в будущем — удаляется;
-//   - иначе существующие не меняются, но при изменении next_date проверяется,
-//     что ни одно не оказалось позже неё.
+//   - иначе существующие не меняются, но при изменении плановой даты
+//     проверяется, что ни одно не оказалось позже неё.
 //
 // Остающимся напоминаниям пересчитывается value (name и vaccination_date), когда
-// изменилось имя либо next_date. Возвращает ключи объектов S3 без ссылок.
+// изменилось имя либо плановая дата. Возвращает ключи объектов S3 без ссылок.
 func syncVaccinationExtraReminders(exec database.Executor, in vaccinationExtraSyncInput) ([]string, error) {
 	deleteIDs := func(plans []models.ReminderPlanDB) ([]string, error) {
 		ids := make([]uuid.UUID, 0, len(plans))
@@ -198,13 +174,7 @@ func syncVaccinationExtraReminders(exec database.Executor, in vaccinationExtraSy
 		return database.DeleteReminderPlansWith(exec, ids)
 	}
 
-	if !in.effectiveNextDate.Valid {
-		if in.req.ExtraReminders != nil && len(*in.req.ExtraReminders) > 0 {
-			return nil, vaccinationBadRequest("Дополнительные напоминания допускаются только при заданной next_date")
-		}
-		return deleteIDs(in.existing)
-	}
-	nextDate := in.effectiveNextDate.Time
+	nextDate := in.scheduled
 	var mainMoment *time.Time
 	if in.hasMain {
 		moment := localMoment(nextDate, in.mainTime, in.loc)
@@ -256,8 +226,8 @@ func syncVaccinationExtraReminders(exec database.Executor, in vaccinationExtraSy
 			moved = append(moved, scheduledPlan{plan: plan, date: date, time: timeOfDay})
 			finals = append(finals, vaccinationExtraMoment{date: date, moment: moment, fresh: true})
 		}
-	case in.shift && in.nextChanged && in.oldNextDate.Valid:
-		days := int(nextDate.Sub(in.oldNextDate.Time).Hours() / 24)
+	case in.shift && in.changed:
+		days := int(nextDate.Sub(in.oldScheduled).Hours() / 24)
 		for _, p := range in.existing {
 			timeOfDay := extraPlanTimeOfDay(p)
 			date := p.StartDate.AddDate(0, 0, days)
@@ -278,7 +248,7 @@ func syncVaccinationExtraReminders(exec database.Executor, in vaccinationExtraSy
 		remaining = map[uuid.UUID]models.ReminderPlanDB{}
 	}
 
-	if err := validateVaccinationExtraMoments(finals, nextDate, mainMoment, in.nextChanged, in.now); err != nil {
+	if err := validateVaccinationExtraMoments(finals, nextDate, mainMoment, in.changed, in.now); err != nil {
 		return nil, err
 	}
 
@@ -304,7 +274,7 @@ func syncVaccinationExtraReminders(exec database.Executor, in vaccinationExtraSy
 		}
 		orphanKeys = append(orphanKeys, keys...)
 	}
-	if in.rename || in.nextChanged {
+	if in.rename || in.changed {
 		value, err := vaccinationEventValue(in.name, &nextDate)
 		if err != nil {
 			return nil, err
@@ -369,14 +339,14 @@ func deleteVaccinationExtraRemindersWith(exec database.Executor, vaccinationID u
 
 // applyScheduleToVaccination применяет новое разовое расписание настроек
 // вакцинации (PATCH /reminder-plans/{id}, «Изменить все») к её записи и
-// проверяет инвариант «дата дополнительного напоминания не позже next_date»:
+// проверяет инвариант «дата дополнительного напоминания не позже плановой»:
 //
-//   - напоминание на следующую вакцинацию (source = vaccination) —
-//     дата записывается в next_date (время суток остаётся в настройках);
-//     перенос на дату раньше любого дополнительного напоминания либо на его
-//     момент — 400;
-//   - дополнительное напоминание (source = vaccination_extra) — поля вакцинации не меняются; перенос на дату позже
-//     next_date либо на момент другого напоминания вакцинации — 400.
+//   - напоминание на плановую дату (source = vaccination) — дата записывается в
+//     scheduled_date (время суток остаётся в настройках); перенос на дату
+//     раньше любого дополнительного напоминания либо на его момент — 400;
+//   - дополнительное напоминание (source = vaccination_extra) — поля вакцинации
+//     не меняются; перенос на дату позже плановой либо на момент другого
+//     напоминания вакцинации — 400.
 //
 // Моменты трактуются как местное время пояса loc запроса.
 func applyScheduleToVaccination(tx *sql.Tx, plan models.ReminderPlanDB, spec reminderScheduleSpec, loc *time.Location) error {
@@ -398,11 +368,10 @@ func applyScheduleToVaccination(tx *sql.Tx, plan models.ReminderPlanDB, spec rem
 		return err
 	}
 
-	isMain := plan.Source == models.ReminderSourceVaccination
-	if isMain {
+	if plan.Source == models.ReminderSourceVaccination {
 		for _, extra := range extras {
 			if extra.StartDate.After(spec.StartDate) {
-				return vaccinationBadRequest("Дата напоминания на следующую вакцинацию не может быть раньше дат дополнительных напоминаний")
+				return vaccinationBadRequest("Дата напоминания на плановую дату не может быть раньше дат дополнительных напоминаний")
 			}
 			if localMoment(extra.StartDate, extraPlanTimeOfDay(extra), loc).Equal(newMoment) {
 				return vaccinationBadRequest("Моменты напоминаний вакцинации не должны совпадать")
@@ -411,15 +380,15 @@ func applyScheduleToVaccination(tx *sql.Tx, plan models.ReminderPlanDB, spec rem
 		if err := refreshVaccinationExtraDates(tx, vaccination, extras, spec.StartDate); err != nil {
 			return err
 		}
-		return database.SetVaccinationNextDateWith(tx, vaccination.ID, spec.StartDate)
+		return database.UpdateVaccinationWith(tx, vaccination.ID, database.VaccinationUpdate{ScheduledDate: &spec.StartDate})
 	}
 
-	if vaccination.NextDate.Valid {
-		if spec.StartDate.After(vaccination.NextDate.Time) {
-			return vaccinationBadRequest("Дата дополнительного напоминания не может быть позже даты следующей вакцинации")
+	if vaccination.ScheduledDate.Valid {
+		if spec.StartDate.After(vaccination.ScheduledDate.Time) {
+			return vaccinationBadRequest("Дата дополнительного напоминания не может быть позже плановой даты вакцинации")
 		}
-		if vaccination.NextPlanID.Valid && vaccination.NextReminderTime.Valid {
-			mainMoment := localMoment(vaccination.NextDate.Time, normalizeTimeOfDay(vaccination.NextReminderTime.String), loc)
+		if vaccination.ReminderPlanID.Valid && vaccination.ReminderTime.Valid {
+			mainMoment := localMoment(vaccination.ScheduledDate.Time, normalizeTimeOfDay(vaccination.ReminderTime.String), loc)
 			if newMoment.Equal(mainMoment) {
 				return vaccinationBadRequest("Моменты напоминаний вакцинации не должны совпадать")
 			}
@@ -436,64 +405,18 @@ func applyScheduleToVaccination(tx *sql.Tx, plan models.ReminderPlanDB, spec rem
 	return nil
 }
 
-// vaccinationCompletion — завершение вакцинации отметкой «выполнено»
-// напоминания на следующую вакцинацию.
-type vaccinationCompletion struct {
-	vaccinationID uuid.UUID
-	extraPlanIDs  []uuid.UUID
-}
-
-// findVaccinationCompletion возвращает завершение вакцинации, если plan —
-// напоминание на следующую вакцинацию (source = vaccination); для остальных
-// настроек (в том числе дополнительного напоминания вакцинации, source =
-// vaccination_extra, поля которой при отметке не меняются) возвращает nil. Вызывается до
-// закрытия напоминания: вместе с опустевшими настройками ссылка next_plan_id
-// обнуляется.
-func findVaccinationCompletion(tx *sql.Tx, plan models.ReminderPlanDB) (*vaccinationCompletion, error) {
-	if plan.Source != models.ReminderSourceVaccination || !plan.SourceID.Valid {
-		return nil, nil
-	}
-	vaccination, err := database.GetVaccinationByIDWith(tx, plan.SourceID.UUID, true)
-	if err == sql.ErrNoRows {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	extras, err := database.ListVaccinationExtraPlansWith(tx, []uuid.UUID{vaccination.ID}, true)
-	if err != nil {
-		return nil, err
-	}
-	completion := &vaccinationCompletion{vaccinationID: vaccination.ID}
-	for _, extra := range extras {
-		completion.extraPlanIDs = append(completion.extraPlanIDs, extra.ID)
-	}
-	return completion, nil
-}
-
-// apply очищает next_date вакцинации, записывает completed_at и completed_on
-// (дату фактического выполнения) и жёстко удаляет её дополнительные
-// напоминания. Возвращает ключи объектов S3 без ссылок.
-func (c *vaccinationCompletion) apply(tx *sql.Tx, now time.Time, completedOn time.Time) ([]string, error) {
-	if err := database.CompleteVaccinationWith(tx, c.vaccinationID, now, completedOn); err != nil {
-		return nil, err
-	}
-	return database.DeleteReminderPlansWith(tx, c.extraPlanIDs)
-}
-
 // refreshVaccinationExtraDates пересчитывает value.vaccination_date у
-// дополнительных напоминаний по итоговой next_date, если она изменилась
-// относительно сохранённой в вакцинации (перенос напоминания на следующую
-// вакцинацию из календаря). Расписание самих дополнительных напоминаний не
-// меняется.
-func refreshVaccinationExtraDates(exec database.Executor, vaccination *models.VaccinationDB, extras []models.ReminderPlanDB, nextDate time.Time) error {
+// дополнительных напоминаний по итоговой плановой дате, если она изменилась
+// (перенос напоминания на плановую дату из календаря). Расписание самих
+// дополнительных напоминаний не меняется.
+func refreshVaccinationExtraDates(exec database.Executor, vaccination *models.VaccinationDB, extras []models.ReminderPlanDB, date time.Time) error {
 	if len(extras) == 0 {
 		return nil
 	}
-	if vaccination.NextDate.Valid && vaccination.NextDate.Time.Format("2006-01-02") == nextDate.Format("2006-01-02") {
+	if vaccination.ScheduledDate.Valid && vaccination.ScheduledDate.Time.Format("2006-01-02") == date.Format("2006-01-02") {
 		return nil
 	}
-	value, err := vaccinationEventValue(vaccination.Name, &nextDate)
+	value, err := vaccinationEventValue(vaccination.Name, &date)
 	if err != nil {
 		return err
 	}

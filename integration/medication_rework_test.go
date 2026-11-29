@@ -459,3 +459,27 @@ func TestMedication_RemindersOfSoftDeletedPetAreNotDuplicated(t *testing.T) {
 	expectStatus(t, http.StatusOK, http.MethodPost, "/medications/"+id+"/reminders?tz=UTC", nil, token)
 	require.Equal(t, 1, countRows(t, `SELECT COUNT(*) FROM reminder_plan`))
 }
+
+func TestMedication_TodayIntakesCount(t *testing.T) {
+	token, petID := vpSetup(t)
+	id := createMedication(t, token, petID, map[string]any{"name": "Капли", "dosage": "1", "as_needed": true})
+	require.Equal(t, 0, getMedication(t, token, id).TodayIntakes)
+
+	intake := func(at time.Time) string {
+		return createRecord(t, token, "/events", map[string]any{
+			"pet_ids": []string{petID}, "date": at.UTC().Format(time.RFC3339), "type": "medication",
+			"value": map[string]any{"name": "Капли"}, "medication_id": id,
+		})
+	}
+	now := time.Now().UTC()
+	intake(now.AddDate(0, 0, -2))
+	require.Equal(t, 0, getMedication(t, token, id).TodayIntakes)
+
+	today := intake(now)
+	intake(now)
+	require.Equal(t, 2, getMedication(t, token, id).TodayIntakes)
+	require.Equal(t, 2, listMedications(t, token, petID)[0].TodayIntakes)
+
+	expectStatus(t, http.StatusNoContent, http.MethodDelete, "/events/"+today, nil, token)
+	require.Equal(t, 1, getMedication(t, token, id).TodayIntakes)
+}

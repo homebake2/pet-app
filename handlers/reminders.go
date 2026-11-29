@@ -1051,30 +1051,6 @@ func CompleteReminderHandler(w http.ResponseWriter, r *http.Request, reminderID 
 	}
 	done := *req.Done
 
-	hasPerformedDate := req.PerformedDate != nil && *req.PerformedDate != ""
-	hasPerformedTime := req.PerformedTime != nil && *req.PerformedTime != ""
-	if (hasPerformedDate || hasPerformedTime) && !done {
-		writeError(w, http.StatusBadRequest, openapi.VALIDATIONERROR, "Поля performed_date и performed_time допускаются только при done = true")
-		return
-	}
-	if hasPerformedTime && !hasPerformedDate {
-		writeError(w, http.StatusBadRequest, openapi.VALIDATIONERROR, "Поле performed_time допускается только вместе с performed_date")
-		return
-	}
-	var performedDate time.Time
-	if hasPerformedDate {
-		parsed, err := parseDateOnly(*req.PerformedDate)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, openapi.VALIDATIONERROR, "Некорректный формат performed_date, ожидается YYYY-MM-DD")
-			return
-		}
-		performedDate = parsed
-	}
-	if hasPerformedTime && !isValidTimeOfDay(*req.PerformedTime) {
-		writeError(w, http.StatusBadRequest, openapi.VALIDATIONERROR, "Некорректный формат performed_time, ожидается HH:MM[:SS]")
-		return
-	}
-
 	var factEventID uuid.NullUUID
 	var orphanKeys []string
 	err := database.RunInTx(func(tx *sql.Tx) error {
@@ -1107,35 +1083,19 @@ func CompleteReminderHandler(w http.ResponseWriter, r *http.Request, reminderID 
 			return err
 		}
 
+		// Прививка отмечается своим методом (POST /vaccinations/complete): там
+		// задаются дата выполнения, сведения и следующая прививка.
+		if done && full.Plan.Source == models.ReminderSourceVaccination {
+			return newReminderHTTPError(http.StatusConflict, openapi.CONFLICT, "Прививка отмечается выполненной в вакцинациях")
+		}
+
 		reason := models.ReminderCloseSkipped
-		// completedOn — дата фактического выполнения в поясе настроек (для
-		// завершения вакцинации).
-		var completedOn time.Time
 		if done {
 			reason = models.ReminderCloseDone
 			notes := effectiveReminderNotes(reminder.Notes, full.Plan.Notes)
 			factValue, err := factValueFromPlanValue(full.Plan.Type, full.Plan.Value)
 			if err != nil {
 				return err
-			}
-			planLoc, locErr := time.LoadLocation(full.Plan.TZ)
-			if locErr != nil {
-				planLoc = time.UTC
-			}
-			factDate := reminder.RemindAt.UTC()
-			dateOnly := false
-			remindLocal := reminder.RemindAt.In(planLoc)
-			completedOn = time.Date(remindLocal.Year(), remindLocal.Month(), remindLocal.Day(), 0, 0, 0, 0, time.UTC)
-			if hasPerformedDate {
-				var performedTime sql.NullString
-				if hasPerformedTime {
-					performedTime = database.TimeOfDayHHMM(req.PerformedTime)
-				}
-				eventDate, hasTime, err := vaccinationFactFields(performedDate, performedTime, planLoc, now, "Дата выполнения не может быть в будущем")
-				if err != nil {
-					return err
-				}
-				factDate, dateOnly, completedOn = eventDate, !hasTime, performedDate
 			}
 			// Факт приёма напоминания лекарства связан с лекарством.
 			var medicationID uuid.NullUUID
@@ -1145,11 +1105,10 @@ func CompleteReminderHandler(w http.ResponseWriter, r *http.Request, reminderID 
 			// Один факт, привязанный к видимым питомцам настроек на момент
 			// отметки.
 			eventID, err := database.InsertEventWith(tx, userID, petIDsOf(full.Pets), models.EventFields{
-				Date:         factDate.Format(time.RFC3339),
+				Date:         reminder.RemindAt.UTC().Format(time.RFC3339),
 				Type:         full.Plan.Type,
 				Notes:        notes,
 				Value:        factValue,
-				DateOnly:     dateOnly,
 				MedicationID: medicationID,
 			}, "")
 			if err != nil {
@@ -1161,31 +1120,12 @@ func CompleteReminderHandler(w http.ResponseWriter, r *http.Request, reminderID 
 			factEventID = uuid.NullUUID{UUID: eventID, Valid: true}
 		}
 
-		// Отметка «выполнено» напоминания на следующую вакцинацию завершает
-		// вакцинацию (см. findVaccinationCompletion): основное
-		// напоминание определяется до закрытия — вместе с опустевшими
-		// настройками обнуляется vaccination.next_plan_id.
-		var completion *vaccinationCompletion
-		if done {
-			completion, err = findVaccinationCompletion(tx, full.Plan)
-			if err != nil {
-				return err
-			}
-		}
-
 		var closeErr error
 		orphanKeys, _, closeErr = database.CloseReminderWith(tx, reminder, reason, factEventID, now)
 		if closeErr != nil {
 			return closeErr
 		}
 
-		if completion != nil {
-			keys, err := completion.apply(tx, now, completedOn)
-			if err != nil {
-				return err
-			}
-			orphanKeys = append(orphanKeys, keys...)
-		}
 		return nil
 	})
 	if err != nil {

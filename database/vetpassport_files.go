@@ -28,7 +28,7 @@ func ListVetpassportFiles(petID uuid.UUID) ([]VetpassportFileRow, error) {
 		SELECT f.id, f.object_key, f.content_type, f.filename, r.record_type, r.id, r.title, r.record_date
 		FROM (
 			SELECT 'vaccination' AS record_type, 'vaccination_file' AS owner_type, id, name AS title,
-			       administered_date AS record_date, created_at
+			       COALESCE(administered_date, scheduled_date) AS record_date, created_at
 			FROM vaccination WHERE pet_id = $1 AND deleted_at IS NULL
 			UNION ALL
 			SELECT 'disease', 'disease_file', id, name, diagnosed_date, created_at

@@ -1,6 +1,7 @@
-// Связи записей Ветпаспорта: болезни визита (vet_visit_disease) и лекарства
-// (medication_disease). Связь с мягко удалённой записью не отдаётся и не
-// трогается заменой набора: она снова действует, если запись восстановить.
+// Связи записей Ветпаспорта: болезни и аллергии визита (vet_visit_disease,
+// vet_visit_allergy) и лекарства (medication_disease, medication_allergy).
+// Связь с мягко удалённой записью не отдаётся и не трогается заменой набора:
+// она снова действует, если запись восстановить.
 package database
 
 import (
@@ -8,81 +9,93 @@ import (
 	"github.com/lib/pq"
 )
 
-// DiseaseLinks описывает таблицу связи записи с болезнями. Значения задаются
-// только константами этого пакета, поэтому подстановка в SQL безопасна.
-type DiseaseLinks struct {
-	table       string
-	ownerColumn string
+// RecordLinks описывает таблицу связи записи с болезнями или аллергиями.
+// Значения задаются только константами этого пакета, поэтому подстановка в SQL
+// безопасна.
+type RecordLinks struct {
+	table        string
+	ownerColumn  string
+	targetTable  string
+	targetColumn string
+	// targetOrder — порядок связанных записей, как в их списке (псевдоним t).
+	targetOrder string
 }
 
-var (
-	VetVisitDiseaseLinks   = DiseaseLinks{table: "vet_visit_disease", ownerColumn: "vet_visit_id"}
-	MedicationDiseaseLinks = DiseaseLinks{table: "medication_disease", ownerColumn: "medication_id"}
+const (
+	diseaseListOrder = "t.diagnosed_date DESC, t.created_at DESC, t.id"
+	allergyListOrder = "t.created_at DESC, t.id"
 )
 
-// InsertWith добавляет связи записи с болезнями.
-func (l DiseaseLinks) InsertWith(exec dbExecutor, ownerID uuid.UUID, diseaseIDs []uuid.UUID) error {
-	if len(diseaseIDs) == 0 {
+var (
+	VetVisitDiseaseLinks   = RecordLinks{"vet_visit_disease", "vet_visit_id", "disease", "disease_id", diseaseListOrder}
+	MedicationDiseaseLinks = RecordLinks{"medication_disease", "medication_id", "disease", "disease_id", diseaseListOrder}
+	VetVisitAllergyLinks   = RecordLinks{"vet_visit_allergy", "vet_visit_id", "allergy", "allergy_id", allergyListOrder}
+	MedicationAllergyLinks = RecordLinks{"medication_allergy", "medication_id", "allergy", "allergy_id", allergyListOrder}
+)
+
+// InsertWith добавляет связи записи.
+func (l RecordLinks) InsertWith(exec dbExecutor, ownerID uuid.UUID, targetIDs []uuid.UUID) error {
+	if len(targetIDs) == 0 {
 		return nil
 	}
 	_, err := exec.Exec(`
-		INSERT INTO `+l.table+` (`+l.ownerColumn+`, disease_id)
-		SELECT $1, t.disease_id FROM unnest($2::uuid[]) AS t(disease_id)
+		INSERT INTO `+l.table+` (`+l.ownerColumn+`, `+l.targetColumn+`)
+		SELECT $1, ids.id FROM unnest($2::uuid[]) AS ids(id)
 		ON CONFLICT DO NOTHING
-	`, ownerID, pq.Array(diseaseIDs))
+	`, ownerID, pq.Array(targetIDs))
 	return err
 }
 
-// ReplaceVisibleWith приводит видимые связи записи к набору diseaseIDs.
-func (l DiseaseLinks) ReplaceVisibleWith(exec dbExecutor, ownerID uuid.UUID, diseaseIDs []uuid.UUID) error {
+// ReplaceVisibleWith приводит видимые связи записи к набору targetIDs.
+func (l RecordLinks) ReplaceVisibleWith(exec dbExecutor, ownerID uuid.UUID, targetIDs []uuid.UUID) error {
 	if _, err := exec.Exec(`
 		DELETE FROM `+l.table+` link
-		USING disease d
+		USING `+l.targetTable+` t
 		WHERE link.`+l.ownerColumn+` = $1
-		  AND d.id = link.disease_id
-		  AND d.deleted_at IS NULL
-		  AND NOT (link.disease_id = ANY($2::uuid[]))
-	`, ownerID, pq.Array(diseaseIDs)); err != nil {
+		  AND t.id = link.`+l.targetColumn+`
+		  AND t.deleted_at IS NULL
+		  AND NOT (link.`+l.targetColumn+` = ANY($2::uuid[]))
+	`, ownerID, pq.Array(targetIDs)); err != nil {
 		return err
 	}
-	return l.InsertWith(exec, ownerID, diseaseIDs)
+	return l.InsertWith(exec, ownerID, targetIDs)
 }
 
-// VisibleWith возвращает неудалённые болезни записей ownerIDs в порядке
-// списка болезней (дата диагноза по убыванию).
-func (l DiseaseLinks) VisibleWith(exec dbExecutor, ownerIDs []uuid.UUID) (map[uuid.UUID][]uuid.UUID, error) {
+// VisibleWith возвращает неудалённые связанные записи ownerIDs в порядке их
+// списка.
+func (l RecordLinks) VisibleWith(exec dbExecutor, ownerIDs []uuid.UUID) (map[uuid.UUID][]uuid.UUID, error) {
 	result := make(map[uuid.UUID][]uuid.UUID, len(ownerIDs))
 	if len(ownerIDs) == 0 {
 		return result, nil
 	}
 	rows, err := exec.Query(`
-		SELECT link.`+l.ownerColumn+`, d.id
+		SELECT link.`+l.ownerColumn+`, t.id
 		FROM `+l.table+` link
-		JOIN disease d ON d.id = link.disease_id AND d.deleted_at IS NULL
+		JOIN `+l.targetTable+` t ON t.id = link.`+l.targetColumn+` AND t.deleted_at IS NULL
 		WHERE link.`+l.ownerColumn+` = ANY($1)
-		ORDER BY link.`+l.ownerColumn+`, d.diagnosed_date DESC, d.created_at DESC, d.id
+		ORDER BY link.`+l.ownerColumn+`, `+l.targetOrder+`
 	`, pq.Array(ownerIDs))
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var ownerID, diseaseID uuid.UUID
-		if err := rows.Scan(&ownerID, &diseaseID); err != nil {
+		var ownerID, targetID uuid.UUID
+		if err := rows.Scan(&ownerID, &targetID); err != nil {
 			return nil, err
 		}
-		result[ownerID] = append(result[ownerID], diseaseID)
+		result[ownerID] = append(result[ownerID], targetID)
 	}
 	return result, rows.Err()
 }
 
-// CountPetDiseasesWith возвращает, сколько из diseaseIDs — неудалённые болезни
-// питомца petID.
-func CountPetDiseasesWith(exec dbExecutor, petID uuid.UUID, diseaseIDs []uuid.UUID) (int, error) {
+// CountPetTargetsWith возвращает, сколько из ids — неудалённые записи питомца
+// petID того вида, с которым связывает l.
+func (l RecordLinks) CountPetTargetsWith(exec dbExecutor, petID uuid.UUID, ids []uuid.UUID) (int, error) {
 	var count int
 	err := exec.QueryRow(`
-		SELECT COUNT(*) FROM disease WHERE id = ANY($1) AND pet_id = $2 AND deleted_at IS NULL
-	`, pq.Array(diseaseIDs), petID).Scan(&count)
+		SELECT COUNT(*) FROM `+l.targetTable+` WHERE id = ANY($1) AND pet_id = $2 AND deleted_at IS NULL
+	`, pq.Array(ids), petID).Scan(&count)
 	return count, err
 }
 

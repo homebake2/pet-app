@@ -8,7 +8,6 @@ package models
 
 import (
 	"database/sql"
-	"time"
 
 	"github.com/google/uuid"
 )
@@ -39,42 +38,48 @@ func IsValidAllergySeverity(v string) bool {
 // Vaccination
 // ---------------------------------------------------------------------------
 
+// VaccinationDB — одна прививка: запланированная (AdministeredDate не задана)
+// либо сделанная.
 type VaccinationDB struct {
-	ID               uuid.UUID
-	PetID            uuid.UUID
-	Name             string
-	AdministeredDate time.Time
+	ID    uuid.UUID
+	PetID uuid.UUID
+	Name  string
+	// ScheduledDate — плановая дата; задана у запланированной и сохраняется
+	// после отметки «выполнено». Не задана у записи, созданной сразу сделанной.
+	ScheduledDate    sql.NullTime
+	AdministeredDate sql.NullTime
 	// AdministeredTime — время суток введения, 'HH:MM' (местное время пояса
-	// запроса, не зависит от правок факта в календаре); не задано, если время
-	// введения не указано (факт в календаре без времени).
+	// запроса); только у сделанной.
 	AdministeredTime sql.NullString
-	NextDate         sql.NullTime
-	// CompletedAt — момент завершения (отметка «выполнено», отметка в
-	// Ветпаспорте либо связывание с новой вакцинацией); при заданном
-	// CompletedAt NextDate пуст. CompletedOn — календарная дата фактического
-	// выполнения, задана вместе с CompletedAt.
-	CompletedAt sql.NullTime
-	CompletedOn sql.NullTime
-	// PreviousVaccinationID — предыдущая вакцинация цепочки; на чтении не
-	// задан, если предыдущая мягко удалена.
+	// PreviousVaccinationID — предыдущая прививка цепочки; на чтении не задан,
+	// если предыдущая мягко удалена.
 	PreviousVaccinationID uuid.NullUUID
-	// HasSuccessor — существует неудалённая вакцинация-продолжение.
-	HasSuccessor        bool
-	Manufacturer        sql.NullString
-	BatchNumber         sql.NullString
-	BatchExpiresOn      sql.NullTime
-	Clinic              sql.NullString
-	Veterinarian        sql.NullString
+	// HasSuccessor — существует неудалённая следующая прививка.
+	HasSuccessor   bool
+	Manufacturer   sql.NullString
+	BatchNumber    sql.NullString
+	BatchExpiresOn sql.NullTime
+	Clinic         sql.NullString
+	Veterinarian   sql.NullString
+	// BatchID — общий признак запланированных прививок, созданных одним
+	// действием для нескольких питомцев.
+	BatchID uuid.NullUUID
+	// ReminderSnapshot — напоминания на момент отметки «выполнено» (JSON
+	// VaccinationReminderSnapshot), нужны для отмены отметки.
+	ReminderSnapshot    []byte
 	AdministeredEventID uuid.NullUUID
-	// NextPlanID — настройки напоминания на дату следующей вакцинации;
-	// NULL, если напоминания нет либо его настроек уже нет.
-	NextPlanID uuid.NullUUID
-	// NextReminderTime ('HH:MM') и NextReminderRepeatDays — время суток и
-	// повтор напоминания на следующую дату (из его настроек); не заданы без
-	// NextPlanID.
-	NextReminderTime       sql.NullString
-	NextReminderRepeatDays sql.NullInt64
-	DeletedAt              sql.NullTime
+	// ReminderPlanID — настройки напоминания на плановую дату; NULL, если
+	// напоминания нет либо его настроек уже нет.
+	ReminderPlanID uuid.NullUUID
+	// ReminderTime ('HH:MM') и ReminderRepeatDays — из настроек ReminderPlanID.
+	ReminderTime       sql.NullString
+	ReminderRepeatDays sql.NullInt64
+	DeletedAt          sql.NullTime
+}
+
+// IsPlanned сообщает, что прививка ещё не сделана.
+func (v VaccinationDB) IsPlanned() bool {
+	return !v.AdministeredDate.Valid
 }
 
 // Значения VaccinationReminderRepeatEnum.
@@ -143,27 +148,9 @@ type VaccinationExtraReminderResponse struct {
 	Time   string `json:"time"`
 }
 
-// CreateVaccinationRequest — тело запроса POST /pet/{id}/vaccinations.
-type CreateVaccinationRequest struct {
-	Name              string  `json:"name"`
-	AdministeredDate  string  `json:"administered_date"`
-	NextDate          *string `json:"next_date,omitempty"`
-	AddReminderOnNext *bool   `json:"add_reminder_on_next,omitempty"`
-	// AdministeredTime — время суток введения: хранится в прививке и задаёт
-	// время факта на дату введения; без него время не указано (факт без
-	// времени). NextReminderTime — время суток напоминания на next_date (по
-	// умолчанию 09:00); NextReminderRepeat — повтор этого напоминания.
-	AdministeredTime   *string `json:"administered_time,omitempty"`
-	NextReminderTime   *string `json:"next_reminder_time,omitempty"`
-	NextReminderRepeat *string `json:"next_reminder_repeat,omitempty"`
-	// ExtraReminders — дополнительные напоминания (до 5), допустимы только
-	// при заданной next_date.
-	ExtraReminders []VaccinationExtraReminderRequest `json:"extra_reminders,omitempty"`
-	// SkipAdministeredEvent — не создавать факт на дату введения.
-	SkipAdministeredEvent bool `json:"skip_administered_event,omitempty"`
-	// PreviousVaccinationID — связанная (предыдущая) вакцинация.
-	PreviousVaccinationID *string `json:"previous_vaccination_id,omitempty"`
-	// Сведения о вакцине и о том, кто её вводил.
+// VaccinationDetails — сведения о вакцине и о том, кто её вводил; только у
+// сделанной прививки.
+type VaccinationDetails struct {
 	Manufacturer   *string `json:"manufacturer,omitempty"`
 	BatchNumber    *string `json:"batch_number,omitempty"`
 	BatchExpiresOn *string `json:"batch_expires_on,omitempty"`
@@ -171,20 +158,76 @@ type CreateVaccinationRequest struct {
 	Veterinarian   *string `json:"veterinarian,omitempty"`
 }
 
-// CreateVaccinationBulkRequest — тело запроса POST /vaccinations/bulk: поля
-// создания вакцинации и pet_ids вместо питомца из пути. Поля
-// skip_administered_event и previous_vaccination_id в массовом создании не
-// допускаются (проверяется по сырому телу).
+// VaccinationReminders — напоминания запланированной прививки: самой записи
+// либо следующей, создаваемой по next_date.
+type VaccinationReminders struct {
+	AddReminder    *bool                             `json:"add_reminder,omitempty"`
+	ReminderTime   *string                           `json:"reminder_time,omitempty"`
+	ReminderRepeat *string                           `json:"reminder_repeat,omitempty"`
+	ExtraReminders []VaccinationExtraReminderRequest `json:"extra_reminders,omitempty"`
+}
+
+// VaccinationReminderSnapshot — напоминания, снятые отметкой «выполнено».
+type VaccinationReminderSnapshot struct {
+	AddReminder    bool                              `json:"add_reminder"`
+	ReminderTime   string                            `json:"reminder_time,omitempty"`
+	ReminderRepeat string                            `json:"reminder_repeat,omitempty"`
+	ExtraReminders []VaccinationExtraReminderRequest `json:"extra_reminders,omitempty"`
+}
+
+// CreateVaccinationRequest — тело запроса POST /pet/{id}/vaccinations. Задаётся
+// ровно одна из дат: administered_date (сделанная) или scheduled_date
+// (запланированная).
+type CreateVaccinationRequest struct {
+	Name             string  `json:"name"`
+	ScheduledDate    *string `json:"scheduled_date,omitempty"`
+	AdministeredDate *string `json:"administered_date,omitempty"`
+	AdministeredTime *string `json:"administered_time,omitempty"`
+	// NextDate — плановая дата следующей прививки (только у сделанной).
+	NextDate *string `json:"next_date,omitempty"`
+	// PlannedID — запланированная прививка того же питомца, которой является
+	// вносимая: вместо новой записи отмечается она.
+	PlannedID *string `json:"planned_id,omitempty"`
+	VaccinationDetails
+	VaccinationReminders
+}
+
+// VaccinationBulkPet — питомец массового создания.
+type VaccinationBulkPet struct {
+	PetID     string  `json:"pet_id"`
+	PlannedID *string `json:"planned_id,omitempty"`
+}
+
+// CreateVaccinationBulkRequest — тело запроса POST /vaccinations/bulk.
 type CreateVaccinationBulkRequest struct {
-	PetIDs []string `json:"pet_ids"`
+	Pets []VaccinationBulkPet `json:"pets"`
 	CreateVaccinationRequest
+}
+
+// VaccinationNext — следующая прививка, созданная запросом.
+type VaccinationNext struct {
+	ID             string  `json:"id"`
+	ReminderPlanID *string `json:"reminder_plan_id"`
+}
+
+// VaccinationLinks — связанные записи прививки в ответах на изменение.
+type VaccinationLinks struct {
+	AdministeredEventID *string          `json:"administered_event_id"`
+	ReminderPlanID      *string          `json:"reminder_plan_id"`
+	Next                *VaccinationNext `json:"next"`
+}
+
+// VaccinationCreatedResponse — тело ответа 201 POST /pet/{id}/vaccinations.
+type VaccinationCreatedResponse struct {
+	ID string `json:"id"`
+	VaccinationLinks
 }
 
 // VaccinationBulkItemResponse — элемент ответа массового создания.
 type VaccinationBulkItemResponse struct {
 	PetID string `json:"pet_id"`
 	ID    string `json:"id"`
-	VaccinationLinkIDs
+	VaccinationLinks
 }
 
 // VaccinationBulkResponse — тело ответа 201 POST /vaccinations/bulk.
@@ -192,65 +235,74 @@ type VaccinationBulkResponse struct {
 	Items []VaccinationBulkItemResponse `json:"items"`
 }
 
-// CompleteVaccinationRequest — тело запроса POST /vaccinations/{id}/complete.
-type CompleteVaccinationRequest struct {
-	PerformedDate string  `json:"performed_date"`
-	PerformedTime *string `json:"performed_time,omitempty"`
+// CompleteVaccinationsRequest — тело запроса POST /vaccinations/complete.
+type CompleteVaccinationsRequest struct {
+	IDs           []string `json:"ids"`
+	PerformedDate string   `json:"performed_date"`
+	PerformedTime *string  `json:"performed_time,omitempty"`
+	NextDate      *string  `json:"next_date,omitempty"`
+	VaccinationDetails
+	VaccinationReminders
 }
 
-// CompleteVaccinationResponse — тело ответа POST /vaccinations/{id}/complete.
-type CompleteVaccinationResponse struct {
-	FactEventID string `json:"fact_event_id"`
+// CompleteVaccinationItem — отмеченная прививка в ответе.
+type CompleteVaccinationItem struct {
+	ID                  string           `json:"id"`
+	AdministeredEventID string           `json:"administered_event_id"`
+	Next                *VaccinationNext `json:"next"`
 }
 
-// UpdateVaccinationRequest — тело запроса PATCH /vaccinations/{id}. Nullable
-// поля (next_date, administered_time, previous_vaccination_id, поля
-// сведений) очищаются передачей пустой строки "" — тем же соглашением, что и
-// UpdateEventRequest.Notes; явный JSON null хендлер приводит к "".
+// CompleteVaccinationsResponse — тело ответа POST /vaccinations/complete.
+type CompleteVaccinationsResponse struct {
+	Items []CompleteVaccinationItem `json:"items"`
+}
+
+// UncompleteVaccinationResponse — тело ответа POST /vaccinations/{id}/uncomplete.
+type UncompleteVaccinationResponse struct {
+	ReminderPlanID *string `json:"reminder_plan_id"`
+}
+
+// UpdateVaccinationRequest — тело запроса PATCH /vaccinations/{id}. Очищаемые
+// поля (administered_time, поля сведений) передаются пустой строкой; явный JSON
+// null хендлер приводит к "".
 type UpdateVaccinationRequest struct {
-	Name               *string `json:"name,omitempty"`
-	AdministeredDate   *string `json:"administered_date,omitempty"`
-	NextDate           *string `json:"next_date,omitempty"`
-	AddReminderOnNext  *bool   `json:"add_reminder_on_next,omitempty"`
-	AdministeredTime   *string `json:"administered_time,omitempty"`
-	NextReminderTime   *string `json:"next_reminder_time,omitempty"`
-	NextReminderRepeat *string `json:"next_reminder_repeat,omitempty"`
-	// ExtraReminders — полный итоговый набор дополнительных напоминаний; nil
-	// (поле не передано) — не менять. Пустой срез — передан [].
+	Name             *string `json:"name,omitempty"`
+	ScheduledDate    *string `json:"scheduled_date,omitempty"`
+	AdministeredDate *string `json:"administered_date,omitempty"`
+	AdministeredTime *string `json:"administered_time,omitempty"`
+	NextDate         *string `json:"next_date,omitempty"`
+	AddReminder      *bool   `json:"add_reminder,omitempty"`
+	ReminderTime     *string `json:"reminder_time,omitempty"`
+	ReminderRepeat   *string `json:"reminder_repeat,omitempty"`
+	// ExtraReminders — полный итоговый набор; nil — не менять.
 	ExtraReminders *[]VaccinationExtraReminderRequest `json:"extra_reminders,omitempty"`
-	// ShiftExtraReminders — при смене next_date сдвинуть дополнительные
+	// ShiftExtraReminders — при смене scheduled_date сдвинуть дополнительные
 	// напоминания на столько же дней («Отложить»).
-	ShiftExtraReminders   *bool   `json:"shift_extra_reminders,omitempty"`
-	PreviousVaccinationID *string `json:"previous_vaccination_id,omitempty"`
-	Manufacturer          *string `json:"manufacturer,omitempty"`
-	BatchNumber           *string `json:"batch_number,omitempty"`
-	BatchExpiresOn        *string `json:"batch_expires_on,omitempty"`
-	Clinic                *string `json:"clinic,omitempty"`
-	Veterinarian          *string `json:"veterinarian,omitempty"`
+	ShiftExtraReminders *bool `json:"shift_extra_reminders,omitempty"`
+	VaccinationDetails
 }
 
 type VaccinationResponse struct {
 	ID               string  `json:"id"`
 	PetID            string  `json:"pet_id"`
 	Name             string  `json:"name"`
-	AdministeredDate string  `json:"administered_date"`
+	ScheduledDate    *string `json:"scheduled_date,omitempty"`
+	AdministeredDate *string `json:"administered_date,omitempty"`
 	AdministeredTime *string `json:"administered_time,omitempty"`
-	NextDate         *string `json:"next_date,omitempty"`
-	// NextReminderTime и NextReminderRepeat — время и повтор напоминания на
-	// следующую дату; повтор none, если напоминания нет.
-	NextReminderTime      *string                            `json:"next_reminder_time,omitempty"`
-	NextReminderRepeat    string                             `json:"next_reminder_repeat"`
-	CompletedAt           *string                            `json:"completed_at,omitempty"`
-	CompletedOn           *string                            `json:"completed_on,omitempty"`
+	// ReminderTime и ReminderRepeat — время и повтор напоминания на плановую
+	// дату; повтор none, если напоминания нет.
+	ReminderTime          *string                            `json:"reminder_time,omitempty"`
+	ReminderRepeat        string                             `json:"reminder_repeat"`
 	PreviousVaccinationID *string                            `json:"previous_vaccination_id,omitempty"`
 	HasSuccessor          bool                               `json:"has_successor"`
+	BatchID               *string                            `json:"batch_id,omitempty"`
 	Manufacturer          *string                            `json:"manufacturer,omitempty"`
 	BatchNumber           *string                            `json:"batch_number,omitempty"`
 	BatchExpiresOn        *string                            `json:"batch_expires_on,omitempty"`
 	Clinic                *string                            `json:"clinic,omitempty"`
 	Veterinarian          *string                            `json:"veterinarian,omitempty"`
 	AdministeredEventID   *string                            `json:"administered_event_id,omitempty"`
-	NextPlanID            *string                            `json:"next_plan_id,omitempty"`
+	ReminderPlanID        *string                            `json:"reminder_plan_id,omitempty"`
 	ExtraReminders        []VaccinationExtraReminderResponse `json:"extra_reminders"`
 	FilesCount            int                                `json:"files_count"`
 	// Author — пользователь, создавший запись; null, пока питомцем пользуется
@@ -309,22 +361,6 @@ type AllergyResponse struct {
 
 type AllergyListResponse struct {
 	Items []AllergyResponse `json:"items"`
-}
-
-// VaccinationLinkIDs — id связанных с прививкой записей: факт на дату
-// введения и настройки напоминания на следующую дату (null — записи нет).
-type VaccinationLinkIDs struct {
-	AdministeredEventID *string `json:"administered_event_id"`
-	NextPlanID          *string `json:"next_plan_id"`
-}
-
-// VaccinationCreatedResponse — тело ответа 201 Created для POST
-// /pet/{id}/vaccinations: id прививки и id созданных ею записей. Повтор
-// запроса с тем же Idempotency-Key возвращает только id (связанные записи
-// клиент получит из списка прививок).
-type VaccinationCreatedResponse struct {
-	ID string `json:"id"`
-	VaccinationLinkIDs
 }
 
 // IDResponse — тело ответа 201 Created для POST /pet/{id}/vaccinations|diseases|vet-visits|allergies|medications

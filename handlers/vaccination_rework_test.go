@@ -29,26 +29,36 @@ func TestValidateCreateVaccinationRequest_NewFields(t *testing.T) {
 	badDate := "31.01.2026"
 
 	valid := models.CreateVaccinationRequest{
-		Name: "Rabies", AdministeredDate: "2024-01-01", NextDate: &nextDate, AddReminderOnNext: &yes,
-		NextReminderRepeat: &daily, Manufacturer: strPtr(strings.Repeat("я", 100)), BatchNumber: strPtr(strings.Repeat("x", 50)),
-		BatchExpiresOn: strPtr("2026-01-31"),
+		Name: "Rabies", AdministeredDate: strPtr("2024-01-01"), NextDate: &nextDate,
+		VaccinationReminders: models.VaccinationReminders{AddReminder: &yes, ReminderRepeat: &daily},
+		VaccinationDetails: models.VaccinationDetails{
+			Manufacturer: strPtr(strings.Repeat("я", 100)), BatchNumber: strPtr(strings.Repeat("x", 50)),
+			BatchExpiresOn: strPtr("2026-01-31"),
+		},
 	}
 	assert.Empty(t, validateCreateVaccinationRequest(valid))
-	assert.Empty(t, validateCreateVaccinationRequest(models.CreateVaccinationRequest{Name: "Rabies", AdministeredDate: "2024-01-01"}),
+	assert.Empty(t, validateCreateVaccinationRequest(models.CreateVaccinationRequest{Name: "Rabies", AdministeredDate: strPtr("2024-01-01")}),
 		"время введения опционально")
+	assert.Empty(t, validateCreateVaccinationRequest(models.CreateVaccinationRequest{Name: "Rabies", ScheduledDate: &nextDate}),
+		"запланированная — только название и плановая дата")
 
 	cases := map[string]func(r *models.CreateVaccinationRequest){
-		"manufacturer >100":            func(r *models.CreateVaccinationRequest) { r.Manufacturer = &long101 },
-		"batch_number >50":             func(r *models.CreateVaccinationRequest) { r.BatchNumber = &long51 },
-		"clinic >100":                  func(r *models.CreateVaccinationRequest) { r.Clinic = &long101 },
-		"veterinarian >100":            func(r *models.CreateVaccinationRequest) { r.Veterinarian = &long101 },
-		"batch_expires_on формат":      func(r *models.CreateVaccinationRequest) { r.BatchExpiresOn = &badDate },
-		"неизвестный repeat":           func(r *models.CreateVaccinationRequest) { r.NextReminderRepeat = &weekly },
-		"repeat без напоминания":       func(r *models.CreateVaccinationRequest) { r.AddReminderOnNext = nil },
-		"repeat без next_date":         func(r *models.CreateVaccinationRequest) { r.NextDate = nil },
-		"next_reminder_time формат":    func(r *models.CreateVaccinationRequest) { r.NextReminderTime = &badTime },
-		"administered_time формат":     func(r *models.CreateVaccinationRequest) { r.AdministeredTime = &badTime },
-		"previous_vaccination_id uuid": func(r *models.CreateVaccinationRequest) { r.PreviousVaccinationID = &badUUID },
+		"manufacturer >100":       func(r *models.CreateVaccinationRequest) { r.Manufacturer = &long101 },
+		"batch_number >50":        func(r *models.CreateVaccinationRequest) { r.BatchNumber = &long51 },
+		"clinic >100":             func(r *models.CreateVaccinationRequest) { r.Clinic = &long101 },
+		"veterinarian >100":       func(r *models.CreateVaccinationRequest) { r.Veterinarian = &long101 },
+		"batch_expires_on формат": func(r *models.CreateVaccinationRequest) { r.BatchExpiresOn = &badDate },
+		"неизвестный repeat":      func(r *models.CreateVaccinationRequest) { r.ReminderRepeat = &weekly },
+		"repeat без напоминания":  func(r *models.CreateVaccinationRequest) { r.AddReminder = nil },
+		"напоминание без плановой записи": func(r *models.CreateVaccinationRequest) { r.NextDate = nil },
+		"reminder_time формат":            func(r *models.CreateVaccinationRequest) { r.ReminderTime = &badTime },
+		"administered_time формат":        func(r *models.CreateVaccinationRequest) { r.AdministeredTime = &badTime },
+		"planned_id uuid":                 func(r *models.CreateVaccinationRequest) { r.PlannedID = &badUUID },
+		"обе даты":                        func(r *models.CreateVaccinationRequest) { r.ScheduledDate = &nextDate },
+		"ни одной даты":                   func(r *models.CreateVaccinationRequest) { r.AdministeredDate = nil },
+		"сведения у запланированной": func(r *models.CreateVaccinationRequest) {
+			r.AdministeredDate, r.NextDate, r.ScheduledDate = nil, nil, &nextDate
+		},
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -184,18 +194,25 @@ func TestEventDayKey(t *testing.T) {
 // обращения к БД.
 func TestCreateVaccinationBulkHandler_Validation(t *testing.T) {
 	petA, petB := uuid.NewString(), uuid.NewString()
+	pets := func(ids ...string) []map[string]any {
+		result := make([]map[string]any, 0, len(ids))
+		for _, id := range ids {
+			result = append(result, map[string]any{"pet_id": id})
+		}
+		return result
+	}
 	eleven := make([]string, 11)
 	for i := range eleven {
 		eleven[i] = uuid.NewString()
 	}
 	cases := map[string]map[string]any{
-		"пустой pet_ids":          {"pet_ids": []string{}, "name": "R", "administered_date": "2024-01-01"},
-		"повтор":                  {"pet_ids": []string{petA, petA}, "name": "R", "administered_date": "2024-01-01"},
-		"не uuid":                 {"pet_ids": []string{"nope"}, "name": "R", "administered_date": "2024-01-01"},
-		"более десяти":            {"pet_ids": eleven, "name": "R", "administered_date": "2024-01-01"},
-		"skip_administered_event": {"pet_ids": []string{petA, petB}, "name": "R", "administered_date": "2024-01-01", "skip_administered_event": false},
-		"previous_vaccination_id": {"pet_ids": []string{petA}, "name": "R", "administered_date": "2024-01-01", "previous_vaccination_id": uuid.NewString()},
-		"без name":                {"pet_ids": []string{petA}, "administered_date": "2024-01-01"},
+		"пустой pets":           {"pets": pets(), "name": "R", "administered_date": "2024-01-01"},
+		"повтор":                {"pets": pets(petA, petA), "name": "R", "administered_date": "2024-01-01"},
+		"не uuid":               {"pets": pets("nope"), "name": "R", "administered_date": "2024-01-01"},
+		"более десяти":          {"pets": pets(eleven...), "name": "R", "administered_date": "2024-01-01"},
+		"planned_id вне pets":   {"pets": pets(petA, petB), "name": "R", "administered_date": "2024-01-01", "planned_id": uuid.NewString()},
+		"planned_id у плановой": {"pets": []map[string]any{{"pet_id": petA, "planned_id": uuid.NewString()}}, "name": "R", "scheduled_date": "2098-01-01"},
+		"без name":              {"pets": pets(petA), "administered_date": "2024-01-01"},
 	}
 	for name, body := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -215,7 +232,7 @@ func TestCreateVaccinationBulkHandler_Validation(t *testing.T) {
 		expectTokensValid(mock, testUserID)
 		w := httptest.NewRecorder()
 		CreateVaccinationBulkHandler(w, petRequest(t, http.MethodPost, "/vaccinations/bulk", map[string]any{
-			"pet_ids": []string{petA}, "name": "R", "administered_date": "2024-01-01",
+			"pets": pets(petA), "name": "R", "administered_date": "2024-01-01",
 		}, true))
 		assert.Equal(t, http.StatusBadRequest, w.Code)
 		require.NoError(t, mock.ExpectationsWereMet())
@@ -227,19 +244,39 @@ func TestCreateVaccinationBulkHandler_Validation(t *testing.T) {
 	})
 }
 
-// Отметка «выполнено»: формат тела и tz проверяются до чтения вакцинации
-// (после доступа); без авторизации — 401.
-func TestCompleteVaccinationHandler_Validation(t *testing.T) {
+// Отметка «выполнено» и её отмена: авторизация, метод и тело проверяются до
+// чтения прививок.
+func TestCompleteVaccinationsHandler_Validation(t *testing.T) {
+	body := map[string]any{"ids": []string{testVaccinationID}, "performed_date": "2024-01-01"}
 	t.Run("без токена", func(t *testing.T) {
 		w := httptest.NewRecorder()
-		VaccinationByIDHandler(w, petRequest(t, http.MethodPost, "/vaccinations/"+testVaccinationID+"/complete?tz=UTC", map[string]any{"performed_date": "2024-01-01"}, false))
+		CompleteVaccinationsHandler(w, petRequest(t, http.MethodPost, "/vaccinations/complete?tz=UTC", body, false))
 		assert.Equal(t, http.StatusUnauthorized, w.Code)
 	})
 	t.Run("метод GET", func(t *testing.T) {
 		w := httptest.NewRecorder()
-		VaccinationByIDHandler(w, petRequest(t, http.MethodGet, "/vaccinations/"+testVaccinationID+"/complete?tz=UTC", nil, true))
+		CompleteVaccinationsHandler(w, petRequest(t, http.MethodGet, "/vaccinations/complete?tz=UTC", nil, true))
+		assert.Equal(t, http.StatusMethodNotAllowed, w.Code)
+		w = httptest.NewRecorder()
+		VaccinationByIDHandler(w, petRequest(t, http.MethodGet, "/vaccinations/"+testVaccinationID+"/uncomplete?tz=UTC", nil, true))
 		assert.Equal(t, http.StatusMethodNotAllowed, w.Code)
 	})
+	cases := map[string]map[string]any{
+		"пустой ids": {"ids": []string{}, "performed_date": "2024-01-01"},
+		"повтор ids": {"ids": []string{testVaccinationID, testVaccinationID}, "performed_date": "2024-01-01"},
+		"без даты":   {"ids": []string{testVaccinationID}},
+		"напоминание без следующей даты": {"ids": []string{testVaccinationID}, "performed_date": "2024-01-01", "add_reminder": true},
+	}
+	for name, invalid := range cases {
+		t.Run(name, func(t *testing.T) {
+			mock := setupMockDB(t)
+			expectTokensValid(mock, testUserID)
+			w := httptest.NewRecorder()
+			CompleteVaccinationsHandler(w, petRequest(t, http.MethodPost, "/vaccinations/complete?tz=UTC", invalid, true))
+			assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
 }
 
 // Повторы напоминания в PATCH /reminder-plans не принимаются (400).

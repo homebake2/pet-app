@@ -89,6 +89,7 @@ type CreateMedicationRequest struct {
 	EndDate      *string           `json:"end_date,omitempty"`
 	Note         *string           `json:"note,omitempty"`
 	DiseaseIDs   []string          `json:"disease_ids,omitempty"`
+	AllergyIDs   []string          `json:"allergy_ids,omitempty"`
 	VetVisitID   *string           `json:"vet_visit_id,omitempty"`
 	AddReminders *bool             `json:"add_reminders,omitempty"`
 }
@@ -105,6 +106,7 @@ type UpdateMedicationRequest struct {
 	EndDate             OptionalField[string] `json:"end_date,omitzero"`
 	Note                *string               `json:"note,omitempty"`
 	DiseaseIDs          *[]string             `json:"disease_ids,omitempty"`
+	AllergyIDs          *[]string             `json:"allergy_ids,omitempty"`
 	VetVisitID          *string               `json:"vet_visit_id,omitempty"`
 	RegenerateReminders *bool                 `json:"regenerate_reminders,omitempty"`
 }
@@ -122,24 +124,27 @@ type MedicationReminders struct {
 }
 
 type MedicationResponse struct {
-	ID             string              `json:"id"`
-	PetID          string              `json:"pet_id"`
-	Name           string              `json:"name"`
-	Dosage         string              `json:"dosage"`
-	AsNeeded       bool                `json:"as_needed"`
-	StartDate      *string             `json:"start_date"`
-	EndDate        *string             `json:"end_date"`
-	Stages         []MedicationStage   `json:"stages"`
-	FinishedOn     *string             `json:"finished_on"`
-	IsCompleted    bool                `json:"is_completed"`
-	NextDose       *string             `json:"next_dose"`
-	LastIntakeAt   *string             `json:"last_intake_at"`
-	ReminderPlanID *string             `json:"reminder_plan_id"`
-	Reminders      MedicationReminders `json:"reminders"`
-	DiseaseIDs     []string            `json:"disease_ids"`
-	VetVisitID     *string             `json:"vet_visit_id"`
-	Note           *string             `json:"note,omitempty"`
-	FilesCount     int                 `json:"files_count"`
+	ID           string            `json:"id"`
+	PetID        string            `json:"pet_id"`
+	Name         string            `json:"name"`
+	Dosage       string            `json:"dosage"`
+	AsNeeded     bool              `json:"as_needed"`
+	StartDate    *string           `json:"start_date"`
+	EndDate      *string           `json:"end_date"`
+	Stages       []MedicationStage `json:"stages"`
+	FinishedOn   *string           `json:"finished_on"`
+	IsCompleted  bool              `json:"is_completed"`
+	NextDose     *string           `json:"next_dose"`
+	LastIntakeAt *string           `json:"last_intake_at"`
+	// TodayIntakesCount — число фактов приёма за текущий день в поясе запроса.
+	TodayIntakesCount int                 `json:"today_intakes_count"`
+	ReminderPlanID    *string             `json:"reminder_plan_id"`
+	Reminders         MedicationReminders `json:"reminders"`
+	DiseaseIDs        []string            `json:"disease_ids"`
+	AllergyIDs        []string            `json:"allergy_ids"`
+	VetVisitID        *string             `json:"vet_visit_id"`
+	Note              *string             `json:"note,omitempty"`
+	FilesCount        int                 `json:"files_count"`
 	// CreatedAt — момент создания записи (RFC 3339).
 	CreatedAt string `json:"created_at"`
 	// Author — пользователь, создавший запись; null, пока питомцем пользуется

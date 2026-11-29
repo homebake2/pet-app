@@ -130,13 +130,18 @@ func GetVetVisitHandler(w http.ResponseWriter, r *http.Request, id uuid.UUID) {
 		writeError(w, http.StatusInternalServerError, openapi.INTERNALERROR, "Ошибка получения связей визита")
 		return
 	}
+	allergies, err := database.VetVisitAllergyLinks.VisibleWith(database.DB, []uuid.UUID{id})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, openapi.INTERNALERROR, "Ошибка получения связей визита")
+		return
+	}
 	plans, err := database.ListVetVisitPlansWith(database.DB, []uuid.UUID{id}, false)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, openapi.INTERNALERROR, "Ошибка получения напоминаний визита")
 		return
 	}
 	resp := models.VetVisitDetailResponse{
-		VetVisitResponse: vetVisitResponseFromDB(*item, links[id], groupVetVisitReminders(plans)[id], len(files)),
+		VetVisitResponse: vetVisitResponseFromDB(*item, visitLinks{diseases: links[id], allergies: allergies[id]}, groupVetVisitReminders(plans)[id], len(files)),
 		Files:            files,
 	}
 	resp.Author = author

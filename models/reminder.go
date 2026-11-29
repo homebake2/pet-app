@@ -13,7 +13,7 @@ const (
 	ReminderSourceManual     = "manual"
 	ReminderSourceMedication = "medication"
 	// ReminderSourceVaccination — основное напоминание на следующую
-	// вакцинацию (id = vaccination.next_plan_id).
+	// вакцинацию (id = vaccination.reminder_plan_id).
 	ReminderSourceVaccination = "vaccination"
 	// ReminderSourceVaccinationExtra — дополнительное напоминание
 	// вакцинации (source_id = id вакцинации).
@@ -236,11 +236,6 @@ type ReminderResponse struct {
 // CompleteReminderRequest — тело запроса POST /reminders/{id}/complete.
 type CompleteReminderRequest struct {
 	Done *bool `json:"done"`
-	// PerformedDate/PerformedTime — дата и время фактического выполнения (в
-	// поясе настроек); только при done = true. Без PerformedDate фактом служит
-	// момент напоминания; с датой без времени факт создаётся без времени.
-	PerformedDate *string `json:"performed_date,omitempty"`
-	PerformedTime *string `json:"performed_time,omitempty"`
 }
 
 // CompleteReminderResponse — тело ответа POST /reminders/{id}/complete.

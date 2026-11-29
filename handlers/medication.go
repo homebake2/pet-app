@@ -86,11 +86,17 @@ func medicationResponses(userID string, petID uuid.UUID, items []models.Medicati
 	if err != nil {
 		return nil, err
 	}
+	allergies, err := database.MedicationAllergyLinks.VisibleWith(database.DB, ids)
+	if err != nil {
+		return nil, err
+	}
 	stats, err := database.GetReminderSetStatsWith(database.DB, planIDs, now)
 	if err != nil {
 		return nil, err
 	}
-	intakes, err := database.GetLastIntakeTimes(ids)
+	local := now.In(loc)
+	dayStart := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, loc)
+	intakes, err := database.GetIntakeStats(ids, dayStart, dayStart.AddDate(0, 0, 1))
 	if err != nil {
 		return nil, err
 	}
@@ -120,6 +126,7 @@ func medicationResponses(userID string, petID uuid.UUID, items []models.Medicati
 				CanAdd:    len(medicationAddableReminders(m, set, loc, now)),
 			},
 			DiseaseIDs: uuidStrings(links[m.ID]),
+			AllergyIDs: uuidStrings(allergies[m.ID]),
 			VetVisitID: nullUUIDString(m.VetVisitID),
 			FilesCount: filesCounts[m.ID],
 			CreatedAt:  m.CreatedAt.UTC().Format(time.RFC3339),
@@ -129,8 +136,9 @@ func medicationResponses(userID string, petID uuid.UUID, items []models.Medicati
 			s := next.UTC().Format(time.RFC3339)
 			resp.NextDose = &s
 		}
-		if at, ok := intakes[m.ID]; ok {
-			s := at.UTC().Format(time.RFC3339)
+		if intake, ok := intakes[m.ID]; ok {
+			resp.TodayIntakesCount = intake.InDay
+			s := intake.Last.UTC().Format(time.RFC3339)
 			resp.LastIntakeAt = &s
 		}
 		if m.Note.Valid {
@@ -368,7 +376,12 @@ func CreateMedicationHandler(w http.ResponseWriter, r *http.Request, petID uuid.
 		writeError(w, http.StatusBadRequest, openapi.VALIDATIONERROR, msg)
 		return
 	}
-	diseaseIDs, msg := parseDiseaseIDs(req.DiseaseIDs)
+	diseaseIDs, msg := diseaseLinkKind.parseIDs(req.DiseaseIDs)
+	if msg != "" {
+		writeError(w, http.StatusBadRequest, openapi.VALIDATIONERROR, msg)
+		return
+	}
+	allergyIDs, msg := allergyLinkKind.parseIDs(req.AllergyIDs)
 	if msg != "" {
 		writeError(w, http.StatusBadRequest, openapi.VALIDATIONERROR, msg)
 		return
@@ -397,7 +410,10 @@ func CreateMedicationHandler(w http.ResponseWriter, r *http.Request, petID uuid.
 	now := time.Now().UTC()
 	var newID uuid.UUID
 	err := database.RunInTx(func(tx *sql.Tx) error {
-		if err := ensurePetDiseases(tx, petID, diseaseIDs); err != nil {
+		if err := diseaseLinkKind.ensureOfPet(tx, petID, diseaseIDs); err != nil {
+			return err
+		}
+		if err := allergyLinkKind.ensureOfPet(tx, petID, allergyIDs); err != nil {
 			return err
 		}
 		if err := ensurePetVetVisit(tx, petID, vetVisitID); err != nil {
@@ -423,6 +439,9 @@ func CreateMedicationHandler(w http.ResponseWriter, r *http.Request, petID uuid.
 		}
 		newID = id
 		if err := database.MedicationDiseaseLinks.InsertWith(tx, id, diseaseIDs); err != nil {
+			return err
+		}
+		if err := database.MedicationAllergyLinks.InsertWith(tx, id, allergyIDs); err != nil {
 			return err
 		}
 		// Расписание без будущих моментов — не ошибка: лекарство сохраняется
@@ -636,12 +655,21 @@ func UpdateMedicationHandler(w http.ResponseWriter, r *http.Request, id uuid.UUI
 	}
 	var diseaseIDs []uuid.UUID
 	if req.DiseaseIDs != nil {
-		ids, msg := parseDiseaseIDs(*req.DiseaseIDs)
+		ids, msg := diseaseLinkKind.parseIDs(*req.DiseaseIDs)
 		if msg != "" {
 			bad(msg)
 			return
 		}
 		diseaseIDs = ids
+	}
+	var allergyIDs []uuid.UUID
+	if req.AllergyIDs != nil {
+		ids, msg := allergyLinkKind.parseIDs(*req.AllergyIDs)
+		if msg != "" {
+			bad(msg)
+			return
+		}
+		allergyIDs = ids
 	}
 	var vetVisitID *uuid.NullUUID
 	if req.VetVisitID != nil {
@@ -702,10 +730,18 @@ func UpdateMedicationHandler(w http.ResponseWriter, r *http.Request, id uuid.UUI
 			}
 		}
 		if req.DiseaseIDs != nil {
-			if err := ensurePetDiseases(tx, locked.PetID, diseaseIDs); err != nil {
+			if err := diseaseLinkKind.ensureOfPet(tx, locked.PetID, diseaseIDs); err != nil {
 				return err
 			}
 			if err := database.MedicationDiseaseLinks.ReplaceVisibleWith(tx, locked.ID, diseaseIDs); err != nil {
+				return err
+			}
+		}
+		if req.AllergyIDs != nil {
+			if err := allergyLinkKind.ensureOfPet(tx, locked.PetID, allergyIDs); err != nil {
+				return err
+			}
+			if err := database.MedicationAllergyLinks.ReplaceVisibleWith(tx, locked.ID, allergyIDs); err != nil {
 				return err
 			}
 		}

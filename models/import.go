@@ -134,55 +134,41 @@ type ImportLocalDataRequest struct {
 }
 
 // ImportVaccination — элемент vaccinations[] в теле запроса POST /import/local-data.
+// Задана хотя бы одна из дат; без administered_date прививка запланированная.
 type ImportVaccination struct {
-	LocalID                  string  `json:"local_id"`
-	PetLocalID               string  `json:"pet_local_id"`
-	Name                     string  `json:"name"`
-	AdministeredDate         string  `json:"administered_date"`
-	AdministeredTime         *string `json:"administered_time,omitempty"`
-	NextDate                 *string `json:"next_date,omitempty"`
-	AddReminderOnNext        *bool   `json:"add_reminder_on_next,omitempty"`
+	LocalID          string  `json:"local_id"`
+	PetLocalID       string  `json:"pet_local_id"`
+	Name             string  `json:"name"`
+	ScheduledDate    *string `json:"scheduled_date,omitempty"`
+	AdministeredDate *string `json:"administered_date,omitempty"`
+	AdministeredTime *string `json:"administered_time,omitempty"`
+	// Сведения о вакцине; только у сделанной.
+	VaccinationDetails
 	AdministeredEventLocalID *string `json:"administered_event_local_id,omitempty"`
-	// NextReminderPlanLocalID — ссылка на элемент reminder_plans этого же
-	// запроса: уже созданные локально настройки напоминания на следующую
-	// дату (сервер расписание не пересчитывает).
-	NextReminderPlanLocalID *string `json:"next_reminder_plan_local_id,omitempty"`
-	// CompletedAt — момент завершения (RFC 3339); не допускается вместе с
-	// next_date.
-	CompletedAt *string `json:"completed_at,omitempty"`
-	// CompletedOn — дата фактического выполнения (YYYY-MM-DD); передаётся
-	// вместе с completed_at и только с ним.
-	CompletedOn *string `json:"completed_on,omitempty"`
-	// PreviousVaccinationLocalID — local_id другой вакцинации того же питомца
-	// из этого же запроса (предыдущая в цепочке).
-	PreviousVaccinationLocalID *string `json:"previous_vaccination_local_id,omitempty"`
-	// Сведения о вакцине и о том, кто её вводил.
-	Manufacturer   *string `json:"manufacturer,omitempty"`
-	BatchNumber    *string `json:"batch_number,omitempty"`
-	BatchExpiresOn *string `json:"batch_expires_on,omitempty"`
-	Clinic         *string `json:"clinic,omitempty"`
-	Veterinarian   *string `json:"veterinarian,omitempty"`
-	// ExtraReminderPlanLocalIDs — ссылки на элементы reminder_plans этого же
-	// запроса: уже созданные локально настройки дополнительных напоминаний
-	// (до 5, различные, без next_reminder_plan_local_id; допустимы только при
-	// заданной next_date).
+	// ReminderPlanLocalID и ExtraReminderPlanLocalIDs — ссылки на элементы
+	// reminder_plans этого же запроса: уже созданные локально напоминания
+	// запланированной прививки (сервер расписание не пересчитывает).
+	ReminderPlanLocalID       *string  `json:"reminder_plan_local_id,omitempty"`
 	ExtraReminderPlanLocalIDs []string `json:"extra_reminder_plan_local_ids,omitempty"`
+	// PreviousVaccinationLocalID — local_id другой прививки того же питомца из
+	// этого же запроса (предыдущая в цепочке).
+	PreviousVaccinationLocalID *string `json:"previous_vaccination_local_id,omitempty"`
+	// BatchID — признак прививок, запланированных вместе: одинаковые значения
+	// получают на сервере общий новый batch_id.
+	BatchID *string `json:"batch_id,omitempty"`
+	// ReminderSnapshot — напоминания на момент отметки «выполнено».
+	ReminderSnapshot *VaccinationReminderSnapshot `json:"reminder_snapshot,omitempty"`
 }
 
-// ToCreateVaccinationRequest конвертирует элемент vaccinations[] в тот же
-// тип запроса, что принимает POST /pet/{id}/vaccinations.
+// ToCreateVaccinationRequest конвертирует элемент vaccinations[] в тип запроса
+// создания — для общих правил разбора полей.
 func (v ImportVaccination) ToCreateVaccinationRequest() CreateVaccinationRequest {
 	return CreateVaccinationRequest{
-		Name:              v.Name,
-		AdministeredDate:  v.AdministeredDate,
-		AdministeredTime:  v.AdministeredTime,
-		NextDate:          v.NextDate,
-		AddReminderOnNext: v.AddReminderOnNext,
-		Manufacturer:      v.Manufacturer,
-		BatchNumber:       v.BatchNumber,
-		BatchExpiresOn:    v.BatchExpiresOn,
-		Clinic:            v.Clinic,
-		Veterinarian:      v.Veterinarian,
+		Name:               v.Name,
+		ScheduledDate:      v.ScheduledDate,
+		AdministeredDate:   v.AdministeredDate,
+		AdministeredTime:   v.AdministeredTime,
+		VaccinationDetails: v.VaccinationDetails,
 	}
 }
 
@@ -225,6 +211,7 @@ type ImportVetVisit struct {
 	Cost                 *float64 `json:"cost,omitempty"`
 	Note                 *string  `json:"note,omitempty"`
 	DiseaseLocalIDs      []string `json:"disease_local_ids,omitempty"`
+	AllergyLocalIDs      []string `json:"allergy_local_ids,omitempty"`
 	PreviousVisitLocalID *string  `json:"previous_visit_local_id,omitempty"`
 	ReminderPlanLocalIDs []string `json:"reminder_plan_local_ids,omitempty"`
 	CompletedAt          *string  `json:"completed_at,omitempty"`
@@ -280,6 +267,7 @@ type ImportMedication struct {
 	FinishedOn          *string           `json:"finished_on,omitempty"`
 	RemindersEnabled    *bool             `json:"reminders_enabled,omitempty"`
 	DiseaseLocalIDs     []string          `json:"disease_local_ids,omitempty"`
+	AllergyLocalIDs     []string          `json:"allergy_local_ids,omitempty"`
 	VetVisitLocalID     *string           `json:"vet_visit_local_id,omitempty"`
 	Note                *string           `json:"note,omitempty"`
 	ReminderPlanLocalID *string           `json:"reminder_plan_local_id,omitempty"`
